@@ -169,6 +169,10 @@
       }
     ]
   },
+  "statusLine": {
+    "type": "command",
+    "command": "bash \"$HOME/.claude/caveman-statusline.sh\""
+  },
   "enabledPlugins": {
     "caveman@caveman": true,
     "clangd-lsp@claude-plugins-official": true,
@@ -207,10 +211,6 @@
       "Bussin",
       "No capping"
     ]
-  },
-  "statusLine": {
-    "type": "command",
-    "command": "bash \"$HOME/.claude/caveman-statusline.sh\""
   },
   "effortLevel": "xhigh",
   "modelSettings": {
