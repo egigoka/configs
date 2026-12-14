@@ -63,6 +63,12 @@ SUPPORT_RELOCATIONS: dict[str, list[tuple[str, str]]] = {
 }
 
 TRANSFORMS: dict[str, list[tuple[str, str]]] = {
+    "full-send": [
+        (
+            "3. **Get feedback.** Use the `sol-loop` skill to verify changes.",
+            "3. **Review the diff yourself.** Use the current model. Fix any issues and rerun the relevant checks.",
+        ),
+    ],
     "code-review": [
         (
             "The issue tracker should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.",
