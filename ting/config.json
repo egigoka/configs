@@ -396,7 +396,7 @@
     "shortcuts" : false,
     "systemSettings" : false
   },
-  "leader" : "ctrl+option+shift+cmd+t",
+  "leader" : "ctrl+option+shift+cmd+space",
   "microApps" : {
     "maxTimeout" : 300,
     "resultTextSize" : 13,
