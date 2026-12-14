@@ -13,6 +13,11 @@ setup_macos_integrations() {
     install_link "$CONFIGS_DIR/hammerspoon/hammerspoon.lua" "$HOME/.hammerspoon/init.lua"
   fi
 
+  # ting
+  if [ "$(uname -s)" = "Darwin" ]; then
+    install_link "$CONFIGS_DIR/ting/config.json" "$HOME/.config/ting/config.json"
+  fi
+
   # cmux
   if [ "$(uname -s)" = "Darwin" ]; then
     install_link "$CONFIGS_DIR/cmux/config.ghostty" "$HOME/Library/Application Support/com.cmuxterm.app/config.ghostty"

@@ -1,0 +1,413 @@
+{
+  "appHotkeys" : [
+
+  ],
+  "appHotkeysToggle" : false,
+  "appearance" : "dark",
+  "chatta" : {
+    "allowTools" : false,
+    "hotkey" : null,
+    "idleTimeoutMinutes" : 15,
+    "sendKey" : "commandReturn",
+    "textScale" : 1
+  },
+  "clipbawd" : {
+    "enabled" : true,
+    "excludedApps" : [
+
+    ],
+    "fetchLinks" : false,
+    "hotkey" : null,
+    "ignoredPrefixes" : [
+
+    ],
+    "maxDays" : 30,
+    "maxItems" : 100,
+    "maxMegabytes" : 50,
+    "pastePlainText" : false,
+    "persistent" : false
+  },
+  "emojja" : {
+    "hotkey" : "ctrl+option+shift+cmd+y",
+    "skinTone" : "none"
+  },
+  "extendedKeys" : false,
+  "items" : [
+    {
+      "items" : [
+        {
+          "app" : "com.apple.Safari",
+          "key" : "s",
+          "label" : "Safari"
+        },
+        {
+          "app" : "com.apple.finder",
+          "key" : "f",
+          "label" : "Finder"
+        },
+        {
+          "app" : "com.googlecode.iterm2",
+          "key" : "i",
+          "label" : "iTerm2"
+        },
+        {
+          "app" : "com.microsoft.rdc.macos",
+          "key" : "w",
+          "label" : "Windows App"
+        },
+        {
+          "app" : "net.imput.helium",
+          "key" : "h",
+          "label" : "Helium"
+        },
+        {
+          "app" : "com.bitwarden.desktop",
+          "key" : "b",
+          "label" : "Bitwarden"
+        },
+        {
+          "app" : "com.t3tools.t3code",
+          "key" : "t",
+          "label" : "T3 Code (Beta)"
+        },
+        {
+          "app" : "io.bobuk.lowkey",
+          "key" : "l",
+          "label" : "lowkey"
+        },
+        {
+          "app" : "com.apple.systempreferences",
+          "key" : ",",
+          "label" : "System Settings"
+        },
+        {
+          "items" : [
+            {
+              "app" : "ru.keepcoder.Telegram",
+              "key" : "t",
+              "label" : "Telegram"
+            },
+            {
+              "app" : "net.whatsapp.WhatsApp",
+              "key" : "w",
+              "label" : "WhatsApp"
+            },
+            {
+              "app" : "com.hnc.Discord",
+              "key" : "d",
+              "label" : "Discord"
+            },
+            {
+              "app" : "com.apple.mobilephone",
+              "key" : "p",
+              "label" : "Phone"
+            }
+          ],
+          "key" : "c",
+          "label" : "Chat & Comms"
+        },
+        {
+          "items" : [
+            {
+              "app" : "com.openai.codex",
+              "key" : "c",
+              "label" : "ChatGPT"
+            },
+            {
+              "app" : "com.coteditor.CotEditor",
+              "key" : "e",
+              "label" : "CotEditor"
+            },
+            {
+              "app" : "io.bobuk.groundwork",
+              "key" : "g",
+              "label" : "Groundwork"
+            },
+            {
+              "app" : "ai.elementlabs.lmstudio",
+              "key" : "l",
+              "label" : "LM Studio"
+            },
+            {
+              "app" : "dev.kdrag0n.MacVirt",
+              "key" : "o",
+              "label" : "OrbStack"
+            },
+            {
+              "app" : "stepanok.com.SimCleaner-Pro",
+              "key" : "s",
+              "label" : "SimCleaner Pro"
+            },
+            {
+              "app" : "com.kagi.kagimacOS.WebApp.70CAC5F5-4868-44D6-9C40-EADE8440C25E",
+              "key" : "t",
+              "label" : "T3 Chat"
+            }
+          ],
+          "key" : "d",
+          "label" : "Dev & AI"
+        },
+        {
+          "items" : [
+            {
+              "app" : "com.apple.FinalCutApp",
+              "key" : "f",
+              "label" : "Final Cut Pro"
+            },
+            {
+              "app" : "com.valvesoftware.steam",
+              "key" : "g",
+              "label" : "Steam"
+            },
+            {
+              "app" : "com.colliderli.iina",
+              "key" : "i",
+              "label" : "IINA"
+            },
+            {
+              "app" : "com.apple.Music",
+              "key" : "m",
+              "label" : "Music"
+            },
+            {
+              "app" : "net.pornel.ImageOptim",
+              "key" : "o",
+              "label" : "ImageOptim"
+            },
+            {
+              "app" : "com.charliemonroe.Permute-3",
+              "key" : "p",
+              "label" : "Permute 3"
+            },
+            {
+              "app" : "com.spotify.client",
+              "key" : "s",
+              "label" : "Spotify"
+            },
+            {
+              "app" : "com.apple.Preview",
+              "key" : "v",
+              "label" : "Preview"
+            }
+          ],
+          "key" : "m",
+          "label" : "Media & Games"
+        },
+        {
+          "items" : [
+            {
+              "app" : "com.lowtechguys.Cling",
+              "key" : "c",
+              "label" : "Cling"
+            },
+            {
+              "app" : "com.apple.Home",
+              "key" : "h",
+              "label" : "Home"
+            },
+            {
+              "app" : "com.apple.Numbers",
+              "key" : "n",
+              "label" : "Numbers"
+            },
+            {
+              "app" : "me.egigoka.pomodorough.mac",
+              "key" : "p",
+              "label" : "Pomodorough"
+            },
+            {
+              "app" : "com.apple.TextEdit",
+              "key" : "t",
+              "label" : "TextEdit"
+            }
+          ],
+          "key" : "p",
+          "label" : "Productivity"
+        },
+        {
+          "items" : [
+            {
+              "app" : "com.parallels.desktop.console",
+              "key" : "p",
+              "label" : "Parallels Desktop"
+            },
+            {
+              "app" : "org.qbittorrent.qBittorrent",
+              "key" : "q",
+              "label" : "qBittorrent"
+            },
+            {
+              "app" : "com.lemonmojo.RoyalTSX.App",
+              "key" : "r",
+              "label" : "Royal TSX"
+            },
+            {
+              "app" : "com.panic.Transmit",
+              "key" : "t",
+              "label" : "Transmit"
+            },
+            {
+              "app" : "com.phantomptr.ps5upload",
+              "key" : "u",
+              "label" : "PS5Upload"
+            }
+          ],
+          "key" : "r",
+          "label" : "Remote & Transfer"
+        },
+        {
+          "items" : [
+            {
+              "app" : "com.apple.ActivityMonitor",
+              "key" : "a",
+              "label" : "Activity Monitor"
+            },
+            {
+              "app" : "com.macpaw.CleanMyMac5",
+              "key" : "c",
+              "label" : "CleanMyMac"
+            },
+            {
+              "app" : "com.apple.DiskUtility",
+              "key" : "d",
+              "label" : "Disk Utility"
+            },
+            {
+              "app" : "com.apple.SystemProfiler",
+              "key" : "i",
+              "label" : "System Information"
+            },
+            {
+              "app" : "org.pqrs.Karabiner-Elements.Settings",
+              "key" : "k",
+              "label" : "Karabiner-Elements"
+            },
+            {
+              "app" : "at.obdev.littlesnitch",
+              "key" : "l",
+              "label" : "Little Snitch"
+            },
+            {
+              "app" : "com.nuebling.mac-mouse-fix",
+              "key" : "m",
+              "label" : "Mac Mouse Fix"
+            },
+            {
+              "app" : "com.apple.AppStore",
+              "key" : "o",
+              "label" : "App Store"
+            },
+            {
+              "app" : "com.ookla.speedtest-macos",
+              "key" : "p",
+              "label" : "Speedtest"
+            },
+            {
+              "app" : "com.bjango.istatmenus",
+              "key" : "s",
+              "label" : "iStat Menus"
+            },
+            {
+              "app" : "com.valerijs.boguckis.gumroad.TextSniper",
+              "key" : "t",
+              "label" : "TextSniper"
+            },
+            {
+              "app" : "com.daisydiskapp.DaisyDiskStandAlone",
+              "key" : "x",
+              "label" : "DaisyDisk"
+            }
+          ],
+          "key" : "u",
+          "label" : "Utilities"
+        }
+      ],
+      "key" : "a",
+      "label" : "Apps"
+    },
+    {
+      "items" : [
+        {
+          "key" : "g",
+          "label" : "GitHub",
+          "url" : "https://github.com"
+        }
+      ],
+      "key" : "w",
+      "label" : "Web"
+    }
+  ],
+  "launchAtLogin" : false,
+  "launcha" : {
+    "appSwitching" : false,
+    "calculator" : true,
+    "converter" : true,
+    "doubleTap" : true,
+    "doubleTapWindow" : 0.3,
+    "fileLayoutSwap" : false,
+    "hotkey" : null,
+    "ignore" : [
+
+    ],
+    "respectGitignore" : false,
+    "runningApps" : "any",
+    "shortcuts" : false,
+    "systemSettings" : false
+  },
+  "leader" : "ctrl+option+shift+cmd+t",
+  "microApps" : {
+    "maxTimeout" : 300,
+    "resultTextSize" : 13,
+    "resultWidth" : 580,
+    "runningPanelDelay" : 0
+  },
+  "microHotkeys" : [
+
+  ],
+  "playSound" : true,
+  "schedule" : {
+    "calendars" : null
+  },
+  "showDelay" : 0,
+  "showMenuBarIcon" : true,
+  "showPanelHeader" : true,
+  "sound" : "Purr",
+  "soundVolume" : 0.5,
+  "theme" : {
+    "dark" : {
+      "accent" : "#a4c69c",
+      "border" : "#4f6054",
+      "danger" : "#e07e73",
+      "ink" : "#e9f0ea",
+      "link" : "#90c4b2",
+      "muted" : "#9fb0a4",
+      "panel" : "#242d27",
+      "preset" : "sage",
+      "selection" : "#344338",
+      "success" : "#8fc99e",
+      "surface" : "#2d3830"
+    },
+    "light" : {
+      "accent" : "#42664e",
+      "border" : "#b0beb3",
+      "danger" : "#b34237",
+      "ink" : "#202b23",
+      "link" : "#326856",
+      "muted" : "#536358",
+      "panel" : "#f1f4ee",
+      "preset" : "sage",
+      "selection" : "#dce6dc",
+      "success" : "#2b6b46",
+      "surface" : "#e6ebe1"
+    }
+  },
+  "unknownKey" : "shake",
+  "version" : 1,
+  "wakeSoundOutput" : false,
+  "windowManagement" : {
+    "gap" : 0,
+    "shortcuts" : [
+
+    ]
+  }
+}
