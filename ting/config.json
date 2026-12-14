@@ -34,344 +34,338 @@
   "extendedKeys" : false,
   "items" : [
     {
+      "app" : "com.apple.Safari",
+      "key" : "s",
+      "label" : "Safari"
+    },
+    {
+      "app" : "com.apple.finder",
+      "key" : "f",
+      "label" : "Finder"
+    },
+    {
+      "app" : "com.googlecode.iterm2",
+      "key" : "i",
+      "label" : "iTerm2"
+    },
+    {
+      "app" : "com.microsoft.rdc.macos",
+      "key" : "w",
+      "label" : "Windows App"
+    },
+    {
+      "app" : "net.imput.helium",
+      "key" : "h",
+      "label" : "Helium"
+    },
+    {
+      "app" : "com.bitwarden.desktop",
+      "key" : "b",
+      "label" : "Bitwarden"
+    },
+    {
+      "app" : "com.t3tools.t3code",
+      "key" : "t",
+      "label" : "T3 Code (Beta)"
+    },
+    {
+      "app" : "io.bobuk.lowkey",
+      "key" : "l",
+      "label" : "lowkey"
+    },
+    {
+      "app" : "com.apple.systempreferences",
+      "key" : ",",
+      "label" : "System Settings"
+    },
+    {
       "items" : [
         {
-          "app" : "com.apple.Safari",
-          "key" : "s",
-          "label" : "Safari"
-        },
-        {
-          "app" : "com.apple.finder",
-          "key" : "f",
-          "label" : "Finder"
-        },
-        {
-          "app" : "com.googlecode.iterm2",
-          "key" : "i",
-          "label" : "iTerm2"
-        },
-        {
-          "app" : "com.microsoft.rdc.macos",
-          "key" : "w",
-          "label" : "Windows App"
-        },
-        {
-          "app" : "net.imput.helium",
-          "key" : "h",
-          "label" : "Helium"
-        },
-        {
-          "app" : "com.bitwarden.desktop",
-          "key" : "b",
-          "label" : "Bitwarden"
-        },
-        {
-          "app" : "com.t3tools.t3code",
+          "app" : "ru.keepcoder.Telegram",
           "key" : "t",
-          "label" : "T3 Code (Beta)"
+          "label" : "Telegram"
         },
         {
-          "app" : "io.bobuk.lowkey",
-          "key" : "l",
-          "label" : "lowkey"
+          "app" : "net.whatsapp.WhatsApp",
+          "key" : "w",
+          "label" : "WhatsApp"
         },
         {
-          "app" : "com.apple.systempreferences",
-          "key" : ",",
-          "label" : "System Settings"
-        },
-        {
-          "items" : [
-            {
-              "app" : "ru.keepcoder.Telegram",
-              "key" : "t",
-              "label" : "Telegram"
-            },
-            {
-              "app" : "net.whatsapp.WhatsApp",
-              "key" : "w",
-              "label" : "WhatsApp"
-            },
-            {
-              "app" : "com.hnc.Discord",
-              "key" : "d",
-              "label" : "Discord"
-            }
-          ],
-          "key" : "c",
-          "label" : "Telegram, WhatsApp, Discord"
-        },
-        {
-          "items" : [
-            {
-              "app" : "com.openai.codex",
-              "key" : "c",
-              "label" : "ChatGPT"
-            },
-            {
-              "app" : "ai.elementlabs.lmstudio",
-              "key" : "l",
-              "label" : "LM Studio"
-            },
-            {
-              "app" : "com.kagi.kagimacOS.WebApp.70CAC5F5-4868-44D6-9C40-EADE8440C25E",
-              "key" : "t",
-              "label" : "T3 Chat"
-            }
-          ],
-          "key" : "a",
-          "label" : "ChatGPT, LM Studio, T3 Chat"
-        },
-        {
-          "items" : [
-            {
-              "app" : "com.coteditor.CotEditor",
-              "key" : "c",
-              "label" : "CotEditor"
-            },
-            {
-              "app" : "com.apple.TextEdit",
-              "key" : "t",
-              "label" : "TextEdit"
-            },
-            {
-              "app" : "com.apple.Numbers",
-              "key" : "n",
-              "label" : "Numbers"
-            }
-          ],
-          "key" : "e",
-          "label" : "CotEditor, TextEdit, Numbers"
-        },
-        {
-          "items" : [
-            {
-              "app" : "dev.kdrag0n.MacVirt",
-              "key" : "o",
-              "label" : "OrbStack"
-            },
-            {
-              "app" : "io.bobuk.groundwork",
-              "key" : "g",
-              "label" : "Groundwork"
-            },
-            {
-              "app" : "stepanok.com.SimCleaner-Pro",
-              "key" : "s",
-              "label" : "SimCleaner Pro"
-            }
-          ],
-          "key" : "o",
-          "label" : "OrbStack, Groundwork, SimCleaner Pro"
-        },
-        {
-          "items" : [
-            {
-              "app" : "com.spotify.client",
-              "key" : "s",
-              "label" : "Spotify"
-            },
-            {
-              "app" : "com.apple.Music",
-              "key" : "m",
-              "label" : "Music"
-            },
-            {
-              "app" : "com.colliderli.iina",
-              "key" : "i",
-              "label" : "IINA"
-            }
-          ],
-          "key" : "m",
-          "label" : "Spotify, Music, IINA"
-        },
-        {
-          "items" : [
-            {
-              "app" : "com.apple.FinalCutApp",
-              "key" : "f",
-              "label" : "Final Cut Pro"
-            },
-            {
-              "app" : "com.charliemonroe.Permute-3",
-              "key" : "p",
-              "label" : "Permute 3"
-            },
-            {
-              "app" : "net.pornel.ImageOptim",
-              "key" : "i",
-              "label" : "ImageOptim"
-            }
-          ],
-          "key" : "v",
-          "label" : "Final Cut Pro, Permute 3, ImageOptim"
-        },
-        {
-          "items" : [
-            {
-              "app" : "org.qbittorrent.qBittorrent",
-              "key" : "q",
-              "label" : "qBittorrent"
-            },
-            {
-              "app" : "com.phantomptr.ps5upload",
-              "key" : "p",
-              "label" : "PS5Upload"
-            },
-            {
-              "app" : "com.valvesoftware.steam",
-              "key" : "s",
-              "label" : "Steam"
-            }
-          ],
-          "key" : "q",
-          "label" : "qBittorrent, PS5Upload, Steam"
-        },
-        {
-          "items" : [
-            {
-              "app" : "com.parallels.desktop.console",
-              "key" : "p",
-              "label" : "Parallels Desktop"
-            },
-            {
-              "app" : "com.lemonmojo.RoyalTSX.App",
-              "key" : "r",
-              "label" : "Royal TSX"
-            },
-            {
-              "app" : "com.panic.Transmit",
-              "key" : "t",
-              "label" : "Transmit"
-            }
-          ],
-          "key" : "r",
-          "label" : "Parallels Desktop, Royal TSX, Transmit"
-        },
-        {
-          "items" : [
-            {
-              "app" : "com.daisydiskapp.DaisyDiskStandAlone",
-              "key" : "d",
-              "label" : "DaisyDisk"
-            },
-            {
-              "app" : "com.apple.DiskUtility",
-              "key" : "u",
-              "label" : "Disk Utility"
-            },
-            {
-              "app" : "com.macpaw.CleanMyMac5",
-              "key" : "c",
-              "label" : "CleanMyMac"
-            }
-          ],
+          "app" : "com.hnc.Discord",
           "key" : "d",
-          "label" : "DaisyDisk, Disk Utility, CleanMyMac"
+          "label" : "Discord"
+        }
+      ],
+      "key" : "c",
+      "label" : "Telegram, WhatsApp, Discord"
+    },
+    {
+      "items" : [
+        {
+          "app" : "com.openai.codex",
+          "key" : "c",
+          "label" : "ChatGPT"
         },
         {
-          "items" : [
-            {
-              "app" : "org.pqrs.Karabiner-Elements.Settings",
-              "key" : "k",
-              "label" : "Karabiner-Elements"
-            },
-            {
-              "app" : "com.nuebling.mac-mouse-fix",
-              "key" : "m",
-              "label" : "Mac Mouse Fix"
-            },
-            {
-              "app" : "com.bjango.istatmenus",
-              "key" : "i",
-              "label" : "iStat Menus"
-            }
-          ],
-          "key" : "k",
-          "label" : "Karabiner-Elements, Mac Mouse Fix, iStat Menus"
+          "app" : "ai.elementlabs.lmstudio",
+          "key" : "l",
+          "label" : "LM Studio"
         },
         {
-          "items" : [
-            {
-              "app" : "at.obdev.littlesnitch",
-              "key" : "l",
-              "label" : "Little Snitch"
-            },
-            {
-              "app" : "com.ookla.speedtest-macos",
-              "key" : "s",
-              "label" : "Speedtest"
-            }
-          ],
-          "key" : "n",
-          "label" : "Little Snitch, Speedtest"
-        },
-        {
-          "items" : [
-            {
-              "app" : "com.apple.ActivityMonitor",
-              "key" : "a",
-              "label" : "Activity Monitor"
-            },
-            {
-              "app" : "com.apple.SystemProfiler",
-              "key" : "i",
-              "label" : "System Information"
-            },
-            {
-              "app" : "com.apple.AppStore",
-              "key" : "s",
-              "label" : "App Store"
-            }
-          ],
-          "key" : "u",
-          "label" : "Activity Monitor, System Information, App Store"
-        },
-        {
-          "items" : [
-            {
-              "app" : "com.apple.Preview",
-              "key" : "p",
-              "label" : "Preview"
-            },
-            {
-              "app" : "com.valerijs.boguckis.gumroad.TextSniper",
-              "key" : "t",
-              "label" : "TextSniper"
-            },
-            {
-              "app" : "com.lowtechguys.Cling",
-              "key" : "c",
-              "label" : "Cling"
-            }
-          ],
-          "key" : "p",
-          "label" : "Preview, TextSniper, Cling"
-        },
-        {
-          "items" : [
-            {
-              "app" : "me.egigoka.pomodorough.mac",
-              "key" : "p",
-              "label" : "Pomodorough"
-            },
-            {
-              "app" : "com.apple.Home",
-              "key" : "h",
-              "label" : "Home"
-            },
-            {
-              "app" : "com.apple.mobilephone",
-              "key" : "o",
-              "label" : "Phone"
-            }
-          ],
-          "key" : "y",
-          "label" : "Pomodorough, Home, Phone"
+          "app" : "com.kagi.kagimacOS.WebApp.70CAC5F5-4868-44D6-9C40-EADE8440C25E",
+          "key" : "t",
+          "label" : "T3 Chat"
         }
       ],
       "key" : "a",
-      "label" : "Apps"
+      "label" : "ChatGPT, LM Studio, T3 Chat"
+    },
+    {
+      "items" : [
+        {
+          "app" : "com.coteditor.CotEditor",
+          "key" : "c",
+          "label" : "CotEditor"
+        },
+        {
+          "app" : "com.apple.TextEdit",
+          "key" : "t",
+          "label" : "TextEdit"
+        },
+        {
+          "app" : "com.apple.Numbers",
+          "key" : "n",
+          "label" : "Numbers"
+        }
+      ],
+      "key" : "e",
+      "label" : "CotEditor, TextEdit, Numbers"
+    },
+    {
+      "items" : [
+        {
+          "app" : "dev.kdrag0n.MacVirt",
+          "key" : "o",
+          "label" : "OrbStack"
+        },
+        {
+          "app" : "io.bobuk.groundwork",
+          "key" : "g",
+          "label" : "Groundwork"
+        },
+        {
+          "app" : "stepanok.com.SimCleaner-Pro",
+          "key" : "s",
+          "label" : "SimCleaner Pro"
+        }
+      ],
+      "key" : "o",
+      "label" : "OrbStack, Groundwork, SimCleaner Pro"
+    },
+    {
+      "items" : [
+        {
+          "app" : "com.spotify.client",
+          "key" : "s",
+          "label" : "Spotify"
+        },
+        {
+          "app" : "com.apple.Music",
+          "key" : "m",
+          "label" : "Music"
+        },
+        {
+          "app" : "com.colliderli.iina",
+          "key" : "i",
+          "label" : "IINA"
+        }
+      ],
+      "key" : "m",
+      "label" : "Spotify, Music, IINA"
+    },
+    {
+      "items" : [
+        {
+          "app" : "com.apple.FinalCutApp",
+          "key" : "f",
+          "label" : "Final Cut Pro"
+        },
+        {
+          "app" : "com.charliemonroe.Permute-3",
+          "key" : "p",
+          "label" : "Permute 3"
+        },
+        {
+          "app" : "net.pornel.ImageOptim",
+          "key" : "i",
+          "label" : "ImageOptim"
+        }
+      ],
+      "key" : "v",
+      "label" : "Final Cut Pro, Permute 3, ImageOptim"
+    },
+    {
+      "items" : [
+        {
+          "app" : "org.qbittorrent.qBittorrent",
+          "key" : "q",
+          "label" : "qBittorrent"
+        },
+        {
+          "app" : "com.phantomptr.ps5upload",
+          "key" : "p",
+          "label" : "PS5Upload"
+        },
+        {
+          "app" : "com.valvesoftware.steam",
+          "key" : "s",
+          "label" : "Steam"
+        }
+      ],
+      "key" : "q",
+      "label" : "qBittorrent, PS5Upload, Steam"
+    },
+    {
+      "items" : [
+        {
+          "app" : "com.parallels.desktop.console",
+          "key" : "p",
+          "label" : "Parallels Desktop"
+        },
+        {
+          "app" : "com.lemonmojo.RoyalTSX.App",
+          "key" : "r",
+          "label" : "Royal TSX"
+        },
+        {
+          "app" : "com.panic.Transmit",
+          "key" : "t",
+          "label" : "Transmit"
+        }
+      ],
+      "key" : "r",
+      "label" : "Parallels Desktop, Royal TSX, Transmit"
+    },
+    {
+      "items" : [
+        {
+          "app" : "com.daisydiskapp.DaisyDiskStandAlone",
+          "key" : "d",
+          "label" : "DaisyDisk"
+        },
+        {
+          "app" : "com.apple.DiskUtility",
+          "key" : "u",
+          "label" : "Disk Utility"
+        },
+        {
+          "app" : "com.macpaw.CleanMyMac5",
+          "key" : "c",
+          "label" : "CleanMyMac"
+        }
+      ],
+      "key" : "d",
+      "label" : "DaisyDisk, Disk Utility, CleanMyMac"
+    },
+    {
+      "items" : [
+        {
+          "app" : "org.pqrs.Karabiner-Elements.Settings",
+          "key" : "k",
+          "label" : "Karabiner-Elements"
+        },
+        {
+          "app" : "com.nuebling.mac-mouse-fix",
+          "key" : "m",
+          "label" : "Mac Mouse Fix"
+        },
+        {
+          "app" : "com.bjango.istatmenus",
+          "key" : "i",
+          "label" : "iStat Menus"
+        }
+      ],
+      "key" : "k",
+      "label" : "Karabiner-Elements, Mac Mouse Fix, iStat Menus"
+    },
+    {
+      "items" : [
+        {
+          "app" : "at.obdev.littlesnitch",
+          "key" : "l",
+          "label" : "Little Snitch"
+        },
+        {
+          "app" : "com.ookla.speedtest-macos",
+          "key" : "s",
+          "label" : "Speedtest"
+        }
+      ],
+      "key" : "n",
+      "label" : "Little Snitch, Speedtest"
+    },
+    {
+      "items" : [
+        {
+          "app" : "com.apple.ActivityMonitor",
+          "key" : "a",
+          "label" : "Activity Monitor"
+        },
+        {
+          "app" : "com.apple.SystemProfiler",
+          "key" : "i",
+          "label" : "System Information"
+        },
+        {
+          "app" : "com.apple.AppStore",
+          "key" : "s",
+          "label" : "App Store"
+        }
+      ],
+      "key" : "u",
+      "label" : "Activity Monitor, System Information, App Store"
+    },
+    {
+      "items" : [
+        {
+          "app" : "com.apple.Preview",
+          "key" : "p",
+          "label" : "Preview"
+        },
+        {
+          "app" : "com.valerijs.boguckis.gumroad.TextSniper",
+          "key" : "t",
+          "label" : "TextSniper"
+        },
+        {
+          "app" : "com.lowtechguys.Cling",
+          "key" : "c",
+          "label" : "Cling"
+        }
+      ],
+      "key" : "p",
+      "label" : "Preview, TextSniper, Cling"
+    },
+    {
+      "items" : [
+        {
+          "app" : "me.egigoka.pomodorough.mac",
+          "key" : "p",
+          "label" : "Pomodorough"
+        },
+        {
+          "app" : "com.apple.Home",
+          "key" : "h",
+          "label" : "Home"
+        },
+        {
+          "app" : "com.apple.mobilephone",
+          "key" : "o",
+          "label" : "Phone"
+        }
+      ],
+      "key" : "y",
+      "label" : "Pomodorough, Home, Phone"
     },
     {
       "items" : [
@@ -381,7 +375,7 @@
           "url" : "https://github.com"
         }
       ],
-      "key" : "w",
+      "key" : "shift+w",
       "label" : "Web"
     }
   ],
