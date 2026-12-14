@@ -74,6 +74,7 @@ configure_caveman_session_models() { touch "$HOME/configured"; }
 install_link() { :; }
 install_links() { :; }
 configure_claude_mcp_servers() { :; }
+configure_antigravity() { :; }
 configure_codex() { :; }
 setup_agent_configs || exit
 [ -f "$HOME/configured" ]

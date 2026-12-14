@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "cua-driver": {
+      "command": "cua-driver",
+      "args": [
+        "mcp"
+      ]
+    },
+    "open-computer-use": {
+      "command": "open-computer-use",
+      "args": [
+        "mcp"
+      ]
+    },
+    "sentry": {
+      "serverUrl": "https://mcp.sentry.dev/mcp"
+    },
+    "rea": {
+      "command": "rea",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

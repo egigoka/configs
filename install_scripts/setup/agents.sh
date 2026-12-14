@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 AGENT_SETUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=install_scripts/setup/agents/antigravity.sh
+source "$AGENT_SETUP_DIR/agents/antigravity.sh"
 # shellcheck source=install_scripts/setup/agents/codex.sh
 source "$AGENT_SETUP_DIR/agents/codex.sh"
 # shellcheck source=install_scripts/setup/agents/opencode.sh

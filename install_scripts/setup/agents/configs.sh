@@ -133,6 +133,9 @@ setup_agent_configs() {
   # claude MCP servers (mirror opencode.json "mcp"); user scope persists in ~/.claude.json
   configure_claude_mcp_servers || return
 
+  # antigravity cli
+  configure_antigravity || return
+
   # codex
   configure_codex || return
 

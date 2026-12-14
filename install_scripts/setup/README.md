@@ -38,6 +38,8 @@ Fontconfig checks its own cache validity on every run and rebuilds stale font ca
 
 Claude MCP setup reads existing user registrations from `~/.claude.json` once. Missing or malformed entries, unreadable configurations, and custom `CLAUDE_CONFIG_DIR` settings fall back to `claude mcp get`. This preserves project and local scope checks before adding a user registration.
 
+Antigravity CLI setup links global rules (`~/.gemini/config/AGENTS.md` -> `claude/CLAUDE.md`), platform-matched MCP servers (`mcp_config-macos.json` or `mcp_config-other.json`), hooks (`hooks.json` and `hooks/antigravity-hook.py`), shared skills, and custom agents, then merges managed defaults and permission allowlists into `~/.gemini/antigravity-cli/settings.json` while preserving machine-local keys such as `model` and `trustedWorkspaces`.
+
 `setup.sh --codex-only` stops after `configure_codex`.
 
 ## Progress and concurrency

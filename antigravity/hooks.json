@@ -1,0 +1,63 @@
+{
+  "secret-file-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "view_file|read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.gemini/config/hooks/antigravity-hook.py\" secret-guard",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "iterm2-agent-status": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 \"$HOME/.gemini/config/hooks/antigravity-hook.py\" iterm2",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 \"$HOME/.gemini/config/hooks/antigravity-hook.py\" iterm2",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.gemini/config/hooks/antigravity-hook.py\" iterm2",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.gemini/config/hooks/antigravity-hook.py\" iterm2",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 \"$HOME/.gemini/config/hooks/antigravity-hook.py\" iterm2",
+        "timeout": 5
+      }
+    ]
+  }
+}

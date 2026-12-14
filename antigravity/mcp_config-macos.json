@@ -1,0 +1,53 @@
+{
+  "mcpServers": {
+    "cua-driver": {
+      "command": "cua-driver",
+      "args": [
+        "mcp"
+      ]
+    },
+    "open-computer-use": {
+      "command": "open-computer-use",
+      "args": [
+        "mcp"
+      ]
+    },
+    "xcode": {
+      "command": "xcrun",
+      "args": [
+        "mcpbridge"
+      ]
+    },
+    "mobile-mcp": {
+      "command": "mcp-server-mobile",
+      "args": [],
+      "env": {
+        "MOBILEMCP_DISABLE_TELEMETRY": "1"
+      }
+    },
+    "xcodebuild-mcp": {
+      "command": "xcodebuildmcp",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "XCODEBUILDMCP_SENTRY_DISABLED": "true"
+      }
+    },
+    "safari-mcp": {
+      "command": "/usr/bin/safaridriver",
+      "args": [
+        "--mcp"
+      ]
+    },
+    "sentry": {
+      "serverUrl": "https://mcp.sentry.dev/mcp"
+    },
+    "rea": {
+      "command": "rea",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

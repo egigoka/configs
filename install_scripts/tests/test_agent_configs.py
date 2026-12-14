@@ -71,6 +71,11 @@ esac
         server = config["mcp_servers"]["open-computer-use"]
         self.assertEqual(server["command"], "open-computer-use")
         self.assertEqual(server["args"], ["mcp"])
+        for path in sorted(ROOT.glob("antigravity/mcp_config-*.json")):
+            with self.subTest(path=path):
+                server = json.loads(path.read_text())["mcpServers"]["open-computer-use"]
+                self.assertEqual(server["command"], "open-computer-use")
+                self.assertEqual(server["args"], ["mcp"])
 
     def test_missing_open_computer_use_registration_is_added(self):
         self.write_config({name: {"command": name} for name in SERVERS if name != "open-computer-use"})
@@ -168,6 +173,7 @@ bash() {{ :; }}
 install_link() {{ :; }}
 install_links() {{ :; }}
 configure_claude_mcp_servers() {{ :; }}
+configure_antigravity() {{ :; }}
 configure_codex() {{ :; }}
 setup_agent_configs
 ''')
@@ -288,6 +294,114 @@ install_agent_tools || exit
             "prepare", "tools", "cua", "builds", "usage", "graphify", "swiftui",
             "caveman", "unslop", "selected", "apple",
         ])
+
+    def test_configure_antigravity_links_and_merges_settings(self):
+        home = self.directory.resolve()
+        env = dict(self.environment, HOME=str(home))
+        settings_dir = home / ".gemini/antigravity-cli"
+        settings_dir.mkdir(parents=True)
+        existing_settings = {
+            "model": "Gemini 4 Neon (High)",
+            "trustedWorkspaces": ["/tmp/existing-project"],
+            "permissions": {
+                "allow": ["command(custom-tool)", "command(ls)"],
+                "deny": ["command(rm -rf /)"],
+            },
+        }
+        (settings_dir / "settings.json").write_text(json.dumps(existing_settings))
+        stale_skill = home / ".gemini/config/skills/stale-skill"
+        stale_skill.parent.mkdir(parents=True)
+        stale_skill.symlink_to(home / "nonexistent-skill")
+
+        for os_name, expected_mcp in (("Darwin", "mcp_config-macos.json"), ("Linux", "mcp_config-other.json")):
+            with self.subTest(os_name=os_name):
+                result = subprocess.run(
+                    [
+                        "/bin/bash",
+                        "-c",
+                        f'''
+source "{MODULES}/core.sh"
+source "{MODULES}/agents/antigravity.sh"
+CONFIGS_DIR="{ROOT}"
+SETUP_OS="{os_name}"
+configure_antigravity
+''',
+                    ],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=8,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+                gemini_cfg = home / ".gemini/config"
+                self.assertEqual((gemini_cfg / "AGENTS.md").resolve(), (ROOT / "claude/CLAUDE.md").resolve())
+                self.assertEqual((gemini_cfg / "mcp_config.json").resolve(), (ROOT / "antigravity" / expected_mcp).resolve())
+                self.assertEqual((gemini_cfg / "hooks.json").resolve(), (ROOT / "antigravity/hooks.json").resolve())
+                self.assertEqual(
+                    (gemini_cfg / "hooks/antigravity-hook.py").resolve(),
+                    (ROOT / "antigravity/hooks/antigravity-hook.py").resolve(),
+                )
+                self.assertFalse(stale_skill.exists() or stale_skill.is_symlink())
+                self.assertTrue((gemini_cfg / "skills/sentry-cli").is_symlink())
+
+                merged_path = settings_dir / "settings.json"
+                self.assertFalse(merged_path.is_symlink())
+                self.assertEqual(merged_path.stat().st_mode & 0o777, 0o600)
+                merged = json.loads(merged_path.read_text())
+                self.assertEqual(merged["model"], "Gemini 4 Neon (High)")
+                self.assertEqual(merged["trustedWorkspaces"], ["/tmp/existing-project"])
+                self.assertEqual(merged["agentMode"], "auto")
+                self.assertEqual(merged["altScreenMode"], "always")
+                self.assertTrue(merged["notifications"])
+                self.assertIn("command(custom-tool)", merged["permissions"]["allow"])
+                self.assertIn("command(git status)", merged["permissions"]["allow"])
+                self.assertIn("mcp(cua-driver/start_session)", merged["permissions"]["allow"])
+                self.assertEqual(merged["permissions"]["allow"].count("command(ls)"), 1)
+                self.assertEqual(merged["permissions"]["deny"], ["command(rm -rf /)"])
+
+    def test_antigravity_hook_secret_guard_and_events(self):
+        hook = ROOT / "antigravity/hooks/antigravity-hook.py"
+
+        def run_hook(mode, payload):
+            result = subprocess.run(
+                ["python3", str(hook), mode],
+                input=json.dumps(payload),
+                env=self.environment,
+                text=True,
+                capture_output=True,
+                timeout=8,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        for secret_path in (
+            "/work/.env",
+            "/work/.env.local",
+            "/work/app_secrets.py",
+            "/work/my_secrets.json",
+            "/work/auth_TOKEN.txt",
+            "/work/server.key",
+            "/work/cert.pem",
+        ):
+            with self.subTest(secret_path=secret_path):
+                resp = run_hook("secret-guard", {"toolCall": {"name": "view_file", "args": {"AbsolutePath": secret_path}}})
+                self.assertEqual(resp["decision"], "deny")
+
+        for safe_path in (
+            "/work/.env.example",
+            "/Users/egigoka/Developer/pomodorough/apple/Sources/UITestRoomSecretStore.swift",
+            "/work/README.md",
+        ):
+            with self.subTest(safe_path=safe_path):
+                resp = run_hook("secret-guard", {"toolCall": {"name": "read_file", "args": {"Path": safe_path}}})
+                self.assertEqual(resp["decision"], "allow")
+
+        self.assertEqual(run_hook("iterm2", {"hookEventName": "PreToolUse", "conversationId": "c1"}), {"decision": "allow"})
+        self.assertEqual(run_hook("iterm2", {"hookEventName": "PostToolUse", "conversationId": "c1"}), {})
+        self.assertEqual(run_hook("iterm2", {"hookEventName": "SessionStart", "conversationId": "c1"}), {})
+        self.assertEqual(run_hook("iterm2", {"hookEventName": "PreInvocation", "conversationId": "c1"}), {})
+        self.assertEqual(run_hook("iterm2", {"hookEventName": "Stop", "conversationId": "c1"}), {"decision": "allow"})
 
 
 if __name__ == "__main__":
