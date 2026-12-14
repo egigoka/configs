@@ -17,18 +17,18 @@
 
     ],
     "fetchLinks" : false,
-    "hotkey" : null,
+    "hotkey" : "ctrl+option+shift+cmd+v",
     "ignoredPrefixes" : [
 
     ],
     "maxDays" : 30,
     "maxItems" : 100,
     "maxMegabytes" : 50,
-    "pastePlainText" : false,
+    "pastePlainText" : true,
     "persistent" : false
   },
   "emojja" : {
-    "hotkey" : "ctrl+option+shift+cmd+y",
+    "hotkey" : "ctrl+option+shift+cmd+t",
     "skinTone" : "none"
   },
   "extendedKeys" : false,
@@ -97,7 +97,7 @@
         }
       ],
       "key" : "c",
-      "label" : "Telegram, WhatsApp, Discord"
+      "label" : "TG, WhatsApp, Discord"
     },
     {
       "items" : [
@@ -118,7 +118,7 @@
         }
       ],
       "key" : "a",
-      "label" : "ChatGPT, LM Studio, T3 Chat"
+      "label" : "ChatGPT, LM Studio, T3"
     },
     {
       "items" : [
@@ -139,7 +139,7 @@
         }
       ],
       "key" : "e",
-      "label" : "CotEditor, TextEdit, Numbers"
+      "label" : "CotEditor, Text, Numbers"
     },
     {
       "items" : [
@@ -160,7 +160,7 @@
         }
       ],
       "key" : "o",
-      "label" : "OrbStack, Groundwork, SimCleaner Pro"
+      "label" : "OrbStack, GW, SimCleaner"
     },
     {
       "items" : [
@@ -202,7 +202,7 @@
         }
       ],
       "key" : "v",
-      "label" : "Final Cut Pro, Permute 3, ImageOptim"
+      "label" : "FCP, Permute, ImageOptim"
     },
     {
       "items" : [
@@ -223,7 +223,7 @@
         }
       ],
       "key" : "q",
-      "label" : "qBittorrent, PS5Upload, Steam"
+      "label" : "qBit, PS5Upload, Steam"
     },
     {
       "items" : [
@@ -244,65 +244,7 @@
         }
       ],
       "key" : "r",
-      "label" : "Parallels Desktop, Royal TSX, Transmit"
-    },
-    {
-      "items" : [
-        {
-          "app" : "com.daisydiskapp.DaisyDiskStandAlone",
-          "key" : "d",
-          "label" : "DaisyDisk"
-        },
-        {
-          "app" : "com.apple.DiskUtility",
-          "key" : "u",
-          "label" : "Disk Utility"
-        },
-        {
-          "app" : "com.macpaw.CleanMyMac5",
-          "key" : "c",
-          "label" : "CleanMyMac"
-        }
-      ],
-      "key" : "d",
-      "label" : "DaisyDisk, Disk Utility, CleanMyMac"
-    },
-    {
-      "items" : [
-        {
-          "app" : "org.pqrs.Karabiner-Elements.Settings",
-          "key" : "k",
-          "label" : "Karabiner-Elements"
-        },
-        {
-          "app" : "com.nuebling.mac-mouse-fix",
-          "key" : "m",
-          "label" : "Mac Mouse Fix"
-        },
-        {
-          "app" : "com.bjango.istatmenus",
-          "key" : "i",
-          "label" : "iStat Menus"
-        }
-      ],
-      "key" : "k",
-      "label" : "Karabiner-Elements, Mac Mouse Fix, iStat Menus"
-    },
-    {
-      "items" : [
-        {
-          "app" : "at.obdev.littlesnitch",
-          "key" : "l",
-          "label" : "Little Snitch"
-        },
-        {
-          "app" : "com.ookla.speedtest-macos",
-          "key" : "s",
-          "label" : "Speedtest"
-        }
-      ],
-      "key" : "n",
-      "label" : "Little Snitch, Speedtest"
+      "label" : "Parallels, TSX, Transmit"
     },
     {
       "items" : [
@@ -312,18 +254,68 @@
           "label" : "Activity Monitor"
         },
         {
+          "app" : "com.sattlerjoshua.BetterCapture",
+          "key" : "b",
+          "label" : "BetterCapture"
+        },
+        {
+          "app" : "com.macpaw.CleanMyMac5",
+          "key" : "c",
+          "label" : "CleanMyMac"
+        },
+        {
+          "app" : "com.daisydiskapp.DaisyDiskStandAlone",
+          "key" : "d",
+          "label" : "DaisyDisk"
+        },
+        {
           "app" : "com.apple.SystemProfiler",
-          "key" : "i",
+          "key" : "f",
           "label" : "System Information"
         },
         {
+          "app" : "com.rogueamoeba.audiohijack",
+          "key" : "h",
+          "label" : "Audio Hijack"
+        },
+        {
+          "app" : "com.bjango.istatmenus",
+          "key" : "i",
+          "label" : "iStat Menus"
+        },
+        {
+          "app" : "org.pqrs.Karabiner-Elements.Settings",
+          "key" : "k",
+          "label" : "Karabiner-Elements"
+        },
+        {
+          "app" : "at.obdev.littlesnitch",
+          "key" : "l",
+          "label" : "Little Snitch"
+        },
+        {
+          "app" : "com.nuebling.mac-mouse-fix",
+          "key" : "m",
+          "label" : "Mac Mouse Fix"
+        },
+        {
           "app" : "com.apple.AppStore",
-          "key" : "s",
+          "key" : "o",
           "label" : "App Store"
+        },
+        {
+          "app" : "com.ookla.speedtest-macos",
+          "key" : "s",
+          "label" : "Speedtest"
+        },
+        {
+          "app" : "com.apple.DiskUtility",
+          "key" : "u",
+          "label" : "Disk Utility"
         }
       ],
       "key" : "u",
-      "label" : "Activity Monitor, System Information, App Store"
+      "label" : "Utilities"
     },
     {
       "items" : [
@@ -344,7 +336,7 @@
         }
       ],
       "key" : "p",
-      "label" : "Preview, TextSniper, Cling"
+      "label" : "Preview, Sniper, Cling"
     },
     {
       "items" : [
@@ -357,15 +349,10 @@
           "app" : "com.apple.Home",
           "key" : "h",
           "label" : "Home"
-        },
-        {
-          "app" : "com.apple.mobilephone",
-          "key" : "o",
-          "label" : "Phone"
         }
       ],
       "key" : "y",
-      "label" : "Pomodorough, Home, Phone"
+      "label" : "Pomodorough, Home"
     },
     {
       "items" : [
