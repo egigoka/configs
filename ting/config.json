@@ -3,7 +3,7 @@
 
   ],
   "appHotkeysToggle" : false,
-  "appearance" : "dark",
+  "appearance" : "system",
   "chatta" : {
     "allowTools" : false,
     "hotkey" : null,
@@ -28,7 +28,7 @@
     "persistent" : false
   },
   "emojja" : {
-    "hotkey" : "ctrl+option+shift+cmd+t",
+    "hotkey" : "ctrl+option+shift+cmd+j",
     "skinTone" : "none"
   },
   "extendedKeys" : false,
@@ -157,31 +157,20 @@
           "app" : "stepanok.com.SimCleaner-Pro",
           "key" : "s",
           "label" : "SimCleaner Pro"
-        }
-      ],
-      "key" : "o",
-      "label" : "OrbStack, GW, SimCleaner"
-    },
-    {
-      "items" : [
-        {
-          "app" : "com.spotify.client",
-          "key" : "s",
-          "label" : "Spotify"
         },
         {
-          "app" : "com.apple.Music",
-          "key" : "m",
-          "label" : "Music"
+          "app" : "com.apple.dt.Xcode",
+          "key" : "x",
+          "label" : "Xcode"
         },
         {
-          "app" : "com.colliderli.iina",
-          "key" : "i",
-          "label" : "IINA"
+          "app" : "mansidak.Semantic-SF",
+          "key" : "f",
+          "label" : "Semantic SF"
         }
       ],
-      "key" : "m",
-      "label" : "Spotify, Music, IINA"
+      "key" : "d",
+      "label" : "Developer"
     },
     {
       "items" : [
@@ -191,18 +180,38 @@
           "label" : "Final Cut Pro"
         },
         {
+          "app" : "com.colliderli.iina",
+          "key" : "i",
+          "label" : "IINA"
+        },
+        {
+          "app" : "com.apple.Music",
+          "key" : "m",
+          "label" : "Music"
+        },
+        {
+          "app" : "net.pornel.ImageOptim",
+          "key" : "o",
+          "label" : "ImageOptim"
+        },
+        {
           "app" : "com.charliemonroe.Permute-3",
           "key" : "p",
           "label" : "Permute 3"
         },
         {
-          "app" : "net.pornel.ImageOptim",
-          "key" : "i",
-          "label" : "ImageOptim"
+          "app" : "com.spotify.client",
+          "key" : "s",
+          "label" : "Spotify"
+        },
+        {
+          "app" : "com.pixelmatorteam.pixelmator.x",
+          "key" : "x",
+          "label" : "Pixelmator Pro"
         }
       ],
-      "key" : "v",
-      "label" : "FCP, Permute, ImageOptim"
+      "key" : "m",
+      "label" : "Media"
     },
     {
       "items" : [
@@ -366,7 +375,7 @@
       "label" : "Web"
     }
   ],
-  "launchAtLogin" : false,
+  "launchAtLogin" : true,
   "launcha" : {
     "appSwitching" : false,
     "calculator" : true,
