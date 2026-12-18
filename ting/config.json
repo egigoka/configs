@@ -175,6 +175,11 @@
     {
       "items" : [
         {
+          "app" : "com.charliemonroe.Permute-3",
+          "key" : "e",
+          "label" : "Permute 3"
+        },
+        {
           "app" : "com.apple.FinalCutApp",
           "key" : "f",
           "label" : "Final Cut Pro"
@@ -195,19 +200,14 @@
           "label" : "ImageOptim"
         },
         {
-          "app" : "com.charliemonroe.Permute-3",
+          "app" : "com.pixelmatorteam.pixelmator.x",
           "key" : "p",
-          "label" : "Permute 3"
+          "label" : "Pixelmator Pro"
         },
         {
           "app" : "com.spotify.client",
           "key" : "s",
           "label" : "Spotify"
-        },
-        {
-          "app" : "com.pixelmatorteam.pixelmator.x",
-          "key" : "x",
-          "label" : "Pixelmator Pro"
         }
       ],
       "key" : "m",

@@ -3,6 +3,8 @@ use simple git commit -m "message" format, do NOT use heredoc/EOF for commit mes
 
 after long process is done, notify user by using `~/.scripts/notify.py your message`
 
+include measured build and test times (vs base branch when available) in every PR description; if build or test time increased, investigate and fix the regression in the PR
+
 <!-- caveman-begin -->
 Respond terse like smart caveman. All technical substance stay. Only fluff die.
 

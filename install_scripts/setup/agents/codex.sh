@@ -49,7 +49,8 @@ configure_codex_home() {
     file-pr \
     babysit-pr \
     leaving-pr-comments \
-    fleet
+    fleet \
+    color-techniques
   do
     links+=("$OPENCODE_CONFIG_DIR/skills/$skill" "$codex_home/skills/$skill")
   done
