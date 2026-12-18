@@ -43,10 +43,9 @@ configure_graphify_agent() {
   fi
   if tag=$(github_release_tag Graphify-Labs/graphify); then
     version=${tag#v}
-    wheel="https://github.com/Graphify-Labs/graphify/releases/download/$tag/graphifyy-$version-py3-none-any.whl"
     if [ "$installed_version" != "graphify $version" ]; then
       # Native tree-sitter wheels require the standard CPython ABI.
-      uv tool install --force --python cpython@3.13 "graphifyy @ $wheel" || return
+      uv tool install --force --python cpython@3.13 "graphifyy==$version" || return
       graphify="$HOME/.local/bin/graphify"
     fi
   elif [ -n "$installed_version" ]; then
