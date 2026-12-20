@@ -47,7 +47,7 @@ one appears.
    smallest change that works. Fix the case that happened, not every case
    that could. If you are on the default branch, create a branch first.
 3. **Prove it.** Get proof for every change you made (see "Proof") and run `agent-metrics diff-check --base <base>` to verify no regression assertions were silently weakened.
-4. **Cold read + 1-round cross-family gate.** For diffs > 30 LOC (in T3 Code via `delegate_task`), run in parallel: (a) a diff-only Cold Read (`gpt-6.3-astra`, `low` — standard, never `-fast`) verifying intent match and test integrity, and (b) a 1-round cross-family blockers-only review (opposite approved model at `high`: `gpt-6.3-astra`, `claude-opus-5-5`, `gemini-4-neon`, or latest `claude-fable`; concrete `file:line` + trigger proof only). Fix real blockers and rerun checks.
+4. **Cold read + 1-round cross-family gate.** For diffs > 30 LOC (in T3 Code via `delegate_task`), run in parallel: (a) a diff-only Cold Read (any available approved model at `low`, standard, never `-fast`) verifying intent match and test integrity, and (b) a 1-round cross-family blockers-only review using any available opposite-family approved model at `high` (`gpt-6.3-astra`, `gemini-4-neon`, `claude-opus-5-5`, or latest `claude-fable` — automatically fall back if one provider is out of quota/unavailable; concrete `file:line` + trigger proof only). Fix real blockers and rerun checks.
 5. **File the PR** with the `file-pr` skill. Rebase onto the latest default
    branch first. Include measured build/test times vs base, how you proved the
    change, and before/after visual proof (video for motion/interaction flows,

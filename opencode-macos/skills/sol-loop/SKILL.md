@@ -6,7 +6,7 @@ description: Cross-family 1-round blockers-only review gate plus diff-only Cold 
 # Cross-Family Review Gate (formerly `sol-loop`)
 
 Legacy `gpt-6.2-sol` multi-round review over-nitpicks ("sniffs") and wastes rounds. This workflow replaces it with:
-1. A fast diff-only **Cold Read** (`gpt-6.3-astra`, `low` — standard tier, never `-fast`).
+1. A fast diff-only **Cold Read** (any available approved model at `low`, preferring `gpt-6.3-astra`, then `gemini-4-neon` or `claude-opus-5-5` — standard tier, never `-fast`).
 2. A **1-round cross-family blockers-only review** with a strict concrete-proof bar and `git log --stat` history check.
 
 ## Approved Model Roster
@@ -14,9 +14,10 @@ Legacy `gpt-6.2-sol` multi-round review over-nitpicks ("sniffs") and wastes roun
 Use only: `gpt-6.3-astra` (standard, never `-fast`), `gemini-4-neon`, `claude-opus-5-5`, latest `claude-fable`.
 Never use `gpt-6.2-sol`, `gpt-6.1-terra`, or DeepSeek.
 
-Pick the opposite family from the author:
-- Author = Claude or Gemini -> Reviewer = `codex` or `opencode` `gpt-6.3-astra` (`high`)
-- Author = Astra -> Reviewer = `claudeAgent` `claude-opus-5-5` (`high`)
+Pick any available opposite-family approved model at `high` (never block on a single unavailable or rate-limited provider — automatically fall back to another available opposite-family model):
+- Author = Astra -> Reviewer = any available of `gemini-4-neon` (`antigravity`), `claude-opus-5-5` (`claudeAgent`), or latest `claude-fable` (`claudeAgent`)
+- Author = Claude -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`) or `gemini-4-neon` (`antigravity`)
+- Author = Gemini -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`), `claude-opus-5-5` (`claudeAgent`), or latest `claude-fable` (`claudeAgent`)
 
 ## Budget
 
