@@ -86,6 +86,7 @@
     "./v2-plugins/opencode-short-term-memory-v2",
     "./v2-plugins/opencode-codex-auth",
     "./plugins/caveman",
+    "./plugins/agent-loop",
     "@dietrichgebert/ponytail@latest"
   ],
   "providers": {

@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+HOOK = ROOT / "scripts/agent-hook.py"
+METRICS = ROOT / "scripts/agent-metrics.py"
+OPENCODE_PLUGIN = ROOT / "opencode-macos/plugins/agent-loop/server.js"
+
+
+class AgentHookAndMetricsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = pathlib.Path(self.tmp.name)
+        self.metrics_dir = self.dir / "metrics"
+        self.repo = self.dir / "demo-repo"
+        self.repo.mkdir()
+        (self.repo / ".git").mkdir()
+        (self.repo / "go.mod").write_text("module demo\n")
+        (self.repo / "graphify-out").mkdir()
+        self.env = dict(
+            os.environ,
+            AGENT_METRICS_DIR=str(self.metrics_dir),
+            AGENT_HOOK_ITERM2="0",
+        )
+
+    def run_hook(self, harness, event, payload, extra_env=None):
+        env = dict(self.env, **(extra_env or {}))
+        proc = subprocess.run(
+            ["python3", str(HOOK), harness, event],
+            input=json.dumps(payload),
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=8,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_lsp_nudge_fires_once_per_session_claude_and_codex(self):
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                payload = {
+                    "session_id": f"s-{harness}",
+                    "cwd": str(self.repo),
+                    "tool_name": "Grep",
+                    "tool_input": {"pattern": "Foo"},
+                }
+                first = self.run_hook(harness, "PreToolUse", payload)
+                ctx = first.get("hookSpecificOutput", {}).get("additionalContext", "")
+                self.assertIn("graphify-out/", ctx)
+                second = self.run_hook(harness, "PreToolUse", payload)
+                self.assertEqual(second, {})
+
+    def test_antigravity_queues_nudge_and_post_edit_to_pre_invocation(self):
+        agent_dir = self.repo / ".agent"
+        agent_dir.mkdir()
+        check = agent_dir / "post-edit.sh"
+        check.write_text("#!/bin/sh\necho 'line 42: function exceeds 50 lines' >&2\nexit 1\n")
+        check.chmod(0o755)
+        target = self.repo / "main.go"
+        target.write_text("package main\n")
+
+        pre = self.run_hook(
+            "antigravity",
+            "PreToolUse",
+            {
+                "conversationId": "ag-1",
+                "cwd": str(self.repo),
+                "hookEventName": "PreToolUse",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "rg Foo ."}},
+            },
+        )
+        self.assertEqual(pre, {"decision": "allow"})
+
+        post = self.run_hook(
+            "antigravity",
+            "PostToolUse",
+            {
+                "conversationId": "ag-1",
+                "cwd": str(self.repo),
+                "hookEventName": "PostToolUse",
+                "toolCall": {"name": "edit_file", "args": {"Path": str(target)}},
+            },
+        )
+        self.assertEqual(post, {})
+
+        inv = self.run_hook(
+            "antigravity",
+            "PreInvocation",
+            {"conversationId": "ag-1", "cwd": str(self.repo), "hookEventName": "PreInvocation"},
+        )
+        steps = inv.get("injectSteps", [])
+        self.assertEqual(len(steps), 1)
+        msg = steps[0]["systemMessage"]["systemMessage"]
+        self.assertIn("graphify-out/", msg)
+        self.assertIn("function exceeds 50 lines", msg)
+
+        inv2 = self.run_hook(
+            "antigravity",
+            "PreInvocation",
+            {"conversationId": "ag-1", "cwd": str(self.repo), "hookEventName": "PreInvocation"},
+        )
+        self.assertEqual(inv2, {})
+
+    def test_post_edit_lint_as_prompt_and_metrics_report(self):
+        agent_dir = self.repo / ".agent"
+        agent_dir.mkdir()
+        check = agent_dir / "post-edit.sh"
+        check.write_text("#!/bin/sh\ngrep -q BAD \"$1\" && { echo 'BAD token found'; exit 1; } || exit 0\n")
+        check.chmod(0o755)
+        target = self.repo / "foo.go"
+        target.write_text("BAD\n")
+
+        fail_resp = self.run_hook(
+            "claude",
+            "PostToolUse",
+            {"session_id": "s-lint", "cwd": str(self.repo), "tool_name": "Edit", "tool_input": {"file_path": str(target)}},
+        )
+        self.assertIn("BAD token found", fail_resp["hookSpecificOutput"]["additionalContext"])
+
+        target.write_text("GOOD\n")
+        ok_resp = self.run_hook(
+            "claude",
+            "PostToolUse",
+            {"session_id": "s-lint", "cwd": str(self.repo), "tool_name": "Edit", "tool_input": {"file_path": str(target)}},
+        )
+        self.assertEqual(ok_resp, {})
+
+        rep = subprocess.run(
+            ["python3", str(METRICS), "report", "--json"],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=8,
+            check=False,
+        )
+        self.assertEqual(rep.returncode, 0, rep.stderr)
+        data = json.loads(rep.stdout)
+        self.assertEqual(data["events"]["claude"]["post_edit_runs"], 2)
+        self.assertEqual(data["events"]["claude"]["post_edit_fails"], 1)
+
+    def test_opencode_v2_plugin_adapter_blocks_secrets_and_appends_feedback(self):
+        agent_dir = self.repo / ".agent"
+        agent_dir.mkdir()
+        check = agent_dir / "post-edit.sh"
+        check.write_text("#!/bin/sh\necho 'syntax error on line 3'\nexit 1\n")
+        check.chmod(0o755)
+        target = self.repo / "mod.js"
+        target.write_text("const x = ;\n")
+
+        node_script = f"""
+import plugin from {json.dumps(OPENCODE_PLUGIN.as_uri())};
+const hooks = {{}};
+const ctx = {{
+  location: {{ directory: {json.dumps(str(self.repo))}, workspaceID: 'w1' }},
+  tool: {{ hook: async (name, fn) => {{ hooks[name] = fn; }} }},
+  event: {{ subscribe: async function* () {{}} }},
+}};
+const dispose = await plugin.setup(ctx);
+let denied = false;
+try {{
+  await hooks['execute.before']({{ id: 'c1', sessionID: 'oc-1', tool: 'read', input: {{ filePath: '/tmp/.env' }} }});
+}} catch (e) {{
+  denied = String(e.message).includes('secret-file');
+}}
+await hooks['execute.before']({{ id: 'c2', sessionID: 'oc-1', tool: 'grep', input: {{ pattern: 'foo' }} }});
+const evGrep = {{ id: 'c2', sessionID: 'oc-1', tool: 'grep', input: {{ pattern: 'foo' }}, status: 'completed', result: {{ content: 'match' }} }};
+await hooks['execute.after'](evGrep);
+const evEdit = {{ id: 'c3', sessionID: 'oc-1', tool: 'edit', input: {{ filePath: {json.dumps(str(target))} }}, status: 'completed', result: {{ content: 'ok' }} }};
+await hooks['execute.after'](evEdit);
+await dispose();
+console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: evEdit.result.content }}));
+"""
+        env = dict(self.env, AGENT_HOOK_BIN=str(HOOK))
+        proc = subprocess.run(["node", "--input-type=module", "-e", node_script], env=env, text=True, capture_output=True, timeout=10, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertTrue(res["denied"])
+        self.assertIn("graphify-out/", res["grepOut"])
+        self.assertIn("syntax error on line 3", res["editOut"])
+
+    def test_metrics_diff_check_detects_removed_test_assertions(self):
+        git_repo = self.dir / "gitdemo"
+        git_repo.mkdir()
+        subprocess.run(["git", "-C", str(git_repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "t@t.local"], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "t"], check=True)
+        tfile = git_repo / "app_test.py"
+        tfile.write_text("def test_ok():\n    self.assertEqual(1, 1)\n")
+        subprocess.run(["git", "-C", str(git_repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "commit", "--no-verify", "-q", "-m", "init"], check=True)
+        tfile.write_text("def test_ok():\n    pass\n")
+        proc = subprocess.run(
+            ["python3", str(METRICS), "diff-check", "--repo", str(git_repo), "--base", "HEAD", "--json"],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=8,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertEqual(res["removed_test_assertions"], 1)
+        self.assertTrue(any("TEST_ASSERT_REMOVED" in w for w in res["warnings"]))
+
+    def test_opencode_codemode_execute_triggers_post_edit_check_on_recent_git_files(self):
+        git_repo = self.dir / "ocgit"
+        git_repo.mkdir()
+        subprocess.run(["git", "-C", str(git_repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "t@t.local"], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "t"], check=True)
+        (git_repo / "app.py").write_text("x = 1\n")
+        subprocess.run(["git", "-C", str(git_repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(git_repo), "commit", "--no-verify", "-q", "-m", "init"], check=True)
+        agent_dir = git_repo / ".agent"
+        agent_dir.mkdir()
+        check = agent_dir / "post-edit.sh"
+        check.write_text("#!/bin/sh\npython3 -m py_compile \"$1\"\n")
+        check.chmod(0o755)
+        (git_repo / "app.py").write_text("def broken(:\n")
+
+        resp = self.run_hook(
+            "opencode",
+            "PostToolUse",
+            {"sessionID": "oc-exec", "cwd": str(git_repo), "tool": "execute", "input": {}, "status": "completed"},
+        )
+        self.assertIn("SyntaxError", resp.get("additionalContext", ""))
+
+    def test_prune_audit_and_install_git_hook(self):
+        skills = self.dir / "skills"
+        for name in ("foo-a", "foo-b", "foo-c"):
+            d = skills / name
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Desc for {name}\n---\n# {name}\n")
+        proc = subprocess.run(
+            ["python3", str(METRICS), "prune-audit", "--skills-dir", str(skills), "--json"],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=8,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        audit = json.loads(proc.stdout)
+        self.assertEqual(audit["total_skills"], 3)
+        self.assertIn("foo", audit["clusters"])
+
+        git_repo = self.dir / "hookrepo"
+        git_repo.mkdir()
+        subprocess.run(["git", "-C", str(git_repo), "init", "-q"], check=True)
+        inst = subprocess.run(
+            ["python3", str(METRICS), "install-git-hook", str(git_repo)],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=8,
+            check=False,
+        )
+        self.assertEqual(inst.returncode, 0, inst.stderr)
+        hook_file = git_repo / ".git/hooks/pre-push"
+        self.assertTrue(hook_file.is_file())
+        self.assertIn("agent-pre-push", hook_file.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,6 +5,15 @@ after long process is done, notify user by using `~/.scripts/notify.py your mess
 
 include measured build and test times (vs base branch when available) in every PR description; if build or test time increased, investigate and fix the regression in the PR
 
+## Automatic Agentic Workflow (all harnesses)
+- Approved models only: `gpt-6.3-astra` (standard, never `-fast`), `gemini-4-neon`, `claude-opus-5-5`, latest `claude-fable`. Never route to Sol, Terra, or DeepSeek.
+- History first: before editing existing code or reviewing a diff, run `git log -n 5 --stat -- <touched-dir>` to catch companion files, ledgers, and prior invariants.
+- LOC discipline: state expected diff LOC ballpark before non-trivial edits; if actual diff exceeds 2.5x, stop and trim scope bloat before handing off.
+- Automatic PR gate (diffs > 30 LOC, unless user says `no-review`): via T3 `delegate_task`, run (1) a diff-only **Cold Read** (`gpt-6.3-astra` at `low` — must match intent with no hidden test weakening) and (2) **1-round cross-family review** (opposite family: `gpt-6.3-astra` `high` for Claude/Gemini authors; `claude-opus-5-5` `high` for Astra authors), blockers-only with concrete `file:line` + trigger proof; zero speculative nits.
+- Model specialization: route UI/visual/mockup critique to `gpt-6.3-astra`; for major architecture forks, run a 2-stance adversarial consilium (Pragmatist vs Architect, no compromise) then strip personas and synthesize.
+- Never file or fix static-read-only "theoretical" bugs without runtime evidence or a failing reproduction test first.
+- Run `agent-metrics report` weekly to prune rules/models whose signal drops (actionable blocker rate < 40% or no metric gain).
+
 <!-- caveman-begin -->
 Respond terse like smart caveman. All technical substance stay. Only fluff die.
 

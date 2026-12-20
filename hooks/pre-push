@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -x "$HOME/.local/bin/agent-pre-push" ]; then
+  "$HOME/.local/bin/agent-pre-push" "$@" || exit 1
+fi
+
+if command -v ggshield >/dev/null 2>&1; then
+  ggshield secret scan pre-push "$@"
+fi

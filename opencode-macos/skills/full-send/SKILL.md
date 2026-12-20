@@ -42,19 +42,20 @@ one appears.
 
 ## Steps
 
-1. **Finish the change.** Complete the goal from the user's request with the
+1. **History & budget first.** Run `git log -n 5 --stat -- <touched-dir>` to spot companion files, ledgers, and prior invariants. State an expected diff LOC ballpark before editing; if actual diff exceeds 2.5x, stop and trim scope bloat.
+2. **Finish the change.** Complete the goal from the user's request with the
    smallest change that works. Fix the case that happened, not every case
    that could. If you are on the default branch, create a branch first.
-2. **Prove it.** Get proof for every change you made. See "Proof".
-3. **Review the diff yourself.** Use the current model. Fix any issues and rerun the relevant checks.
-4. **File the PR** with the `file-pr` skill. Rebase onto the latest default
+3. **Prove it.** Get proof for every change you made (see "Proof") and run `agent-metrics diff-check --base <base>` to verify no regression assertions were silently weakened.
+4. **Cold read + 1-round cross-family gate.** For diffs > 30 LOC (in T3 Code via `delegate_task`), run in parallel: (a) a diff-only Cold Read (`gpt-6.3-astra`, `low` — standard, never `-fast`) verifying intent match and test integrity, and (b) a 1-round cross-family blockers-only review (opposite approved model at `high`: `gpt-6.3-astra`, `claude-opus-5-5`, `gemini-4-neon`, or latest `claude-fable`; concrete `file:line` + trigger proof only). Fix real blockers and rerun checks.
+5. **File the PR** with the `file-pr` skill. Rebase onto the latest default
    branch first. Add one short line to the description that says how you proved
-   the change.
-5. **Babysit the PR** with the `babysit-pr` skill. Fix real findings and CI
+   the change (plus measured build/test times vs base).
+6. **Babysit the PR** with the `babysit-pr` skill. Fix real findings and CI
    failures. Get proof for each fix before you push it.
-6. **Merge** when the merge gate passes.
-7. **Report** in your final message: the PR link, the merge commit, your proof,
-   and each decision you made for the user.
+7. **Merge** when the merge gate passes (unless a Risk Stop-Trigger downgrades to `full-stop`).
+8. **Report** in your final message: the PR link, the merge commit, your proof,
+   cold-read grade, and each decision you made for the user.
 
 Stay active from step 1 to step 7. If you end your turn while checks or bots are
 pending, the work stops, because nobody will prompt you again. Wait with the
@@ -84,12 +85,23 @@ Ask the user.
 Full confidence means all of these are true on the latest commit:
 
 - Your proof covers every change in the diff.
+- Diff-only Cold Read matched intent with no unexpected behavior drift or weakened test assertions.
 - Required checks are green.
 - Review bots have finished, and each finding is fixed or dismissed with a
   written reason.
 - No human review still requests changes.
 - The branch is up to date with the default branch, and GitHub reports it as
   mergeable.
+
+### Risk stop-trigger (auto-downgrade to `full-stop`)
+
+Even under `full-send`, do **not** auto-merge if the diff touches any of:
+- Authentication, authorization, secrets handling, or crypto
+- Database/storage schema migrations or public wire/sync protocol contracts
+- Release automation, deployment scripts, or infrastructure definitions
+- A Cold Read that reports intent drift or unexplained side effects
+
+Leave the PR open, green, and ready (`full-stop`), unwatch the PR, and hand off to the user.
 
 Merge with the method the repo uses. Check the allowed methods and recent merged
 PRs. If the repo uses a merge queue or auto-merge, stay until GitHub reports the

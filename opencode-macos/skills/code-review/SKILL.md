@@ -61,15 +61,19 @@ Issue both sub-agent calls together, in the foreground, and aggregate the report
 
 **Standards sub-agent prompt** should include:
 
-- The full diff command and commit list.
+- The full diff command, commit list, and `git log -n 5 --stat -- <touched-dir>` so the reviewer sees repo conventions and companion files (ledgers, route tests, schemas).
 - The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
-- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
+- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any concrete baseline smell or missing companion update you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Require concrete `file:line` evidence — zero speculative 'what if' findings. Skip anything tooling enforces. Under 400 words."
 
 **Spec sub-agent prompt** should include:
 
-- The diff command and commit list.
+- The diff command, commit list, and `git log -n 5 --stat -- <touched-dir>`.
 - The path or fetched contents of the spec.
-- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. Under 400 words."
+- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong; (d) any test assertions weakened or removed. Quote the spec line and concrete `file:line` for each finding. Under 400 words."
+
+**Cold-Read check (optional 3rd fast axis for PRs > 30 LOC):**
+
+- Spawn a fast read-only sub-agent (`gpt-6.3-astra`, `low` — standard, never `-fast`) with ONLY the diff (no spec or PR description) and ask in <= 120 words what the diff changes, any subtle behavior shifts, and any altered test assertions. Flag any mismatch with the spec under `## Cold Read`.
 
 If the spec is missing, skip the Spec sub-agent and note this in the final report.
 

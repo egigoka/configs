@@ -9,6 +9,7 @@ configure_codex_home() {
 
   install_link "$CONFIGS_DIR/claude/CLAUDE.md" "$codex_home/AGENTS.md"
   install_link "$CONFIGS_DIR/codex/codex.toml" "$codex_home/config.toml"
+  install_link "$CONFIGS_DIR/codex/hooks.json" "$codex_home/hooks.json"
 
   legacy_ultragoogle="$codex_home/skills/ultragoogle"
   if [ -L "$legacy_ultragoogle" ]; then

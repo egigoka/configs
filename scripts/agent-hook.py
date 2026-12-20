@@ -1,0 +1,600 @@
+#!/usr/bin/env python3
+"""Unified cross-harness hook engine for Claude Code, Antigravity, Codex, and OpenCode.
+
+Handles:
+  - Secret-file read guard
+  - One-shot per-session Grep -> LSP / graphify nudge
+  - Repo-local fast PostToolUse lint-as-prompt runner (.agent/post-edit.sh)
+  - macOS iTerm2 agent status forwarding
+  - Append-only JSONL telemetry (~/.local/state/agent-metrics/events.jsonl)
+"""
+
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ALLOWED_SECRET_PATHS = {
+    "/Users/egigoka/Developer/pomodorough/apple/Sources/UITestRoomSecretStore.swift",
+}
+
+DENY_BASENAME_PATTERNS = (
+    "*.env",
+    "*.env.*",
+    "*secrets.py",
+    "*secrets.*",
+    "*token*",
+    "*.key",
+    "*.pem",
+)
+
+ANTIGRAVITY_TO_CLAUDE_EVENT = {
+    "SessionStart": "SessionStart",
+    "PreInvocation": "UserPromptSubmit",
+    "PreToolUse": "PreToolUse",
+    "PostToolUse": "PostToolUse",
+    "Stop": "Stop",
+}
+
+EDIT_TOOLS = {
+    "edit", "write", "multiedit", "notebookedit",
+    "edit_file", "write_file", "replace_file_content", "multi_replace_file_content",
+    "write_to_file", "apply_patch", "patch",
+}
+
+READ_TOOLS = {
+    "read", "read_file", "view_file", "view_file_outline", "view_code_item",
+}
+
+GREP_TOOLS = {
+    "grep", "grep_search", "ripgrep", "search_grep",
+}
+
+LSP_TOOL_HINTS = ("lsp", "graphify", "definition", "references", "hover", "symbol")
+
+SHELL_TOOLS = {"bash", "run_command", "shell", "exec_command", "terminal"}
+
+DELEGATE_TOOLS = {"delegate_task", "invoke_subagent", "agent", "task", "subagent"}
+
+CODE_EXTENSIONS = {
+    ".swift", ".go", ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".kt", ".c", ".cc", ".cpp", ".h",
+}
+
+SHELL_GREP_RE = re.compile(r"(^|[;&|]\s*)(rg|grep|git\s+grep)\b")
+SHELL_GRAPHIFY_RE = re.compile(r"(^|[;&|]\s*)graphify\b")
+PATCH_FILE_RE = re.compile(r"^\*\*\*\s+(?:Update|Add)\s+File:\s+(.+)$", re.MULTILINE)
+
+
+def env_flag(name: str, default: bool = True) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def state_root() -> Path:
+    custom = os.environ.get("AGENT_METRICS_DIR")
+    if custom:
+        return Path(custom).expanduser()
+    return Path.home() / ".local/state/agent-metrics"
+
+
+def events_path() -> Path:
+    custom = os.environ.get("AGENT_METRICS_FILE")
+    if custom:
+        return Path(custom).expanduser()
+    return state_root() / "events.jsonl"
+
+
+def read_payload() -> dict:
+    try:
+        raw = sys.stdin.read()
+        if not raw.strip():
+            return {}
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def is_denied_secret_path(path: str) -> bool:
+    if not isinstance(path, str) or not path:
+        return False
+    normalized = os.path.normpath(os.path.expanduser(path))
+    if normalized in ALLOWED_SECRET_PATHS:
+        return False
+    basename = os.path.basename(normalized).lower()
+    if fnmatch.fnmatchcase(basename, "*.env.example"):
+        return False
+    return any(fnmatch.fnmatchcase(basename, pattern) for pattern in DENY_BASENAME_PATTERNS)
+
+
+def find_git_root(start: Path) -> Path | None:
+    cur = start if start.is_dir() else start.parent
+    for directory in (cur, *cur.parents):
+        if (directory / ".git").exists():
+            return directory
+    return None
+
+
+def find_git_common_root(git_root: Path) -> Path | None:
+    dot_git = git_root / ".git"
+    if dot_git.is_file():
+        try:
+            text = dot_git.read_text(encoding="utf-8").strip()
+            if text.startswith("gitdir:"):
+                gitdir = Path(text.split(":", 1)[1].strip())
+                if not gitdir.is_absolute():
+                    gitdir = (git_root / gitdir).resolve()
+                # Worktree gitdir is <main-repo>/.git/worktrees/<name>
+                for parent in gitdir.parents:
+                    if parent.name == ".git":
+                        return parent.parent
+        except OSError:
+            pass
+    return None
+
+
+def find_post_edit_script(start: Path) -> Path | None:
+    cur = start if start.is_dir() else start.parent
+    git_root = find_git_root(cur)
+    candidates: list[Path] = []
+    if git_root is not None:
+        candidates.append(git_root / ".agent/post-edit.sh")
+        candidates.append(git_root.parent / ".agent/post-edit.sh")
+        common_root = find_git_common_root(git_root)
+        if common_root is not None:
+            candidates.append(common_root / ".agent/post-edit.sh")
+            candidates.append(common_root.parent / ".agent/post-edit.sh")
+    else:
+        for directory in (cur, *cur.parents[:3]):
+            candidates.append(directory / ".agent/post-edit.sh")
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def repo_has_graphify(cwd: Path) -> bool:
+    git_root = find_git_root(cwd)
+    roots = [cwd]
+    if git_root is not None:
+        roots = [git_root, git_root.parent]
+        common_root = find_git_common_root(git_root)
+        if common_root is not None:
+            roots.extend([common_root, common_root.parent])
+    return any((r / "graphify-out").is_dir() for r in roots)
+
+
+def repo_has_lsp_code(cwd: Path) -> bool:
+    git_root = find_git_root(cwd) or cwd
+    markers = ("go.mod", "Cargo.toml", "Package.swift", "project.yml", "pyproject.toml", "package.json", "tsconfig.json")
+    return any((git_root / m).exists() for m in markers)
+
+
+def extract_paths(tool_name: str, args: dict, cwd: str) -> list[str]:
+    paths: list[str] = []
+    for key in ("file_path", "filePath", "path", "Path", "AbsolutePath", "TargetFile", "filename"):
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            paths.append(val.strip())
+    if tool_name.lower() in ("apply_patch", "patch"):
+        patch_text = args.get("input") or args.get("patch") or args.get("patchText") or ""
+        if isinstance(patch_text, str):
+            for match in PATCH_FILE_RE.findall(patch_text):
+                paths.append(match.strip())
+    resolved: list[str] = []
+    base = Path(cwd) if cwd else Path.cwd()
+    for p in paths:
+        path_obj = Path(p).expanduser()
+        if not path_obj.is_absolute():
+            path_obj = base / path_obj
+        resolved.append(str(path_obj))
+    return resolved
+
+
+def normalize_event(harness: str, cli_event: str, payload: dict) -> dict:
+    event = cli_event or payload.get("hook_event_name") or payload.get("hookEventName") or ""
+    cwd = payload.get("cwd") or payload.get("directory") or ""
+    if not cwd and isinstance(payload.get("workspacePaths"), list) and payload["workspacePaths"]:
+        cwd = str(payload["workspacePaths"][0])
+    session_id = str(
+        payload.get("session_id")
+        or payload.get("sessionID")
+        or payload.get("conversationId")
+        or payload.get("thread_id")
+        or "default"
+    )
+    tool_name = ""
+    tool_args: dict = {}
+    tool_error = ""
+
+    if harness == "antigravity":
+        tc = payload.get("toolCall")
+        if isinstance(tc, dict):
+            tool_name = str(tc.get("name") or "")
+            raw_args = tc.get("args")
+            tool_args = raw_args if isinstance(raw_args, dict) else {}
+        tool_error = str(payload.get("error") or "")
+    elif harness == "opencode":
+        tool_name = str(payload.get("tool") or payload.get("tool_name") or "")
+        raw_args = payload.get("input") or payload.get("tool_input")
+        tool_args = raw_args if isinstance(raw_args, dict) else {}
+        if payload.get("status") == "error":
+            tool_error = str(payload.get("error") or "error")
+    else:
+        # Claude Code & Codex share snake_case payloads.
+        tool_name = str(payload.get("tool_name") or payload.get("toolName") or "")
+        raw_args = payload.get("tool_input") or payload.get("toolInput")
+        tool_args = raw_args if isinstance(raw_args, dict) else {}
+        tool_resp = payload.get("tool_response")
+        if isinstance(tool_resp, dict) and tool_resp.get("is_error"):
+            tool_error = str(tool_resp.get("error") or "error")
+
+    return {
+        "harness": harness,
+        "event": event,
+        "session_id": session_id,
+        "cwd": cwd,
+        "tool_name": tool_name,
+        "tool_args": tool_args,
+        "tool_error": tool_error,
+        "paths": extract_paths(tool_name, tool_args, cwd),
+    }
+
+
+def classify_tool(tool_name: str, tool_args: dict) -> str:
+    low = tool_name.lower()
+    if not low:
+        return "none"
+    if any(hint in low for hint in LSP_TOOL_HINTS):
+        return "lsp"
+    if low in GREP_TOOLS:
+        return "grep"
+    if low in EDIT_TOOLS:
+        return "edit"
+    if low in READ_TOOLS:
+        return "read"
+    if low in DELEGATE_TOOLS or "delegate" in low or "subagent" in low:
+        return "delegate"
+    if low in SHELL_TOOLS:
+        cmd = str(tool_args.get("command") or tool_args.get("CommandLine") or tool_args.get("cmd") or "")
+        if SHELL_GRAPHIFY_RE.search(cmd):
+            return "lsp"
+        if SHELL_GREP_RE.search(cmd):
+            return "grep"
+        return "shell"
+    return "other"
+
+
+def session_state_file(harness: str, session_id: str) -> Path:
+    digest = hashlib.sha256(f"{harness}:{session_id}".encode("utf-8")).hexdigest()[:16]
+    return state_root() / "sessions" / f"{digest}.json"
+
+
+def load_session_state(harness: str, session_id: str) -> dict:
+    path = session_state_file(harness, session_id)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"lsp_nudged": False, "queued": []}
+
+
+def save_session_state(harness: str, session_id: str, state: dict) -> None:
+    path = session_state_file(harness, session_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def append_metric(record: dict) -> None:
+    if not env_flag("AGENT_METRICS_ENABLED", True):
+        return
+    path = events_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def forward_iterm2(harness: str, norm: dict, payload: dict) -> None:
+    if sys.platform != "darwin" or not env_flag("AGENT_HOOK_ITERM2", True):
+        return
+    it2 = Path.home() / ".config/iterm2/it2"
+    if not (it2.is_file() and os.access(it2, os.X_OK)):
+        return
+    event = norm["event"]
+    if harness == "antigravity":
+        claude_event = ANTIGRAVITY_TO_CLAUDE_EVENT.get(event)
+        if not claude_event:
+            return
+        forwarded = {
+            "hook_event_name": claude_event,
+            "session_id": norm["session_id"],
+            "cwd": norm["cwd"],
+        }
+        if norm["tool_name"]:
+            forwarded["tool_name"] = norm["tool_name"]
+            forwarded["tool_input"] = norm["tool_args"]
+        cmd = [str(it2), "handle-agent-hook", "--agent", "claude"]
+        raw = json.dumps(forwarded)
+    elif harness == "claude":
+        cmd = [str(it2), "handle-agent-hook"]
+        raw = json.dumps(payload)
+    else:
+        return
+    try:
+        subprocess.run(
+            cmd,
+            input=raw,
+            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def recently_modified_git_files(cwd: str, window_s: float = 6.0) -> list[str]:
+    if not cwd:
+        return []
+    root = find_git_root(Path(cwd))
+    if root is None:
+        return []
+    proc = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain"],
+        text=True,
+        capture_output=True,
+        timeout=2,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    now = time.time()
+    recent: list[str] = []
+    for line in proc.stdout.splitlines():
+        if len(line) < 4:
+            continue
+        rel = line[3:].strip().split(" -> ")[-1]
+        full = root / rel
+        try:
+            if full.is_file() and (now - full.stat().st_mtime) <= window_s:
+                recent.append(str(full))
+        except OSError:
+            continue
+    return recent[:5]
+
+
+def run_post_edit_check(edited_paths: list[str], cwd: str) -> tuple[bool | None, int, str]:
+    if not env_flag("AGENT_LOOP_POST_EDIT", True):
+        return None, 0, ""
+    if not edited_paths:
+        return None, 0, ""
+    existing = [p for p in edited_paths if Path(p).is_file()]
+    if not existing:
+        return None, 0, ""
+    target = Path(existing[0])
+    script = find_post_edit_script(target)
+    if script is None:
+        return None, 0, ""
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            [str(script), *existing],
+            cwd=str(find_git_root(target) or (Path(cwd) if cwd else target.parent)),
+            text=True,
+            capture_output=True,
+            timeout=8,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        elapsed = int((time.monotonic() - t0) * 1000)
+        return False, elapsed, f"Post-edit check failed to run ({script.name}): {exc}"
+    elapsed = int((time.monotonic() - t0) * 1000)
+    if proc.returncode == 0:
+        return True, elapsed, ""
+    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    if len(combined) > 1600:
+        combined = combined[:1600] + "\n...[truncated]"
+    prompt = (
+        f"[post-edit check FAILED in {elapsed}ms for {target.name}]\n"
+        f"{combined}\n"
+        "Fix the reported issue now before moving on."
+    )
+    return False, elapsed, prompt
+
+
+def maybe_lsp_nudge(norm: dict, category: str, state: dict) -> str:
+    if not env_flag("AGENT_LOOP_LSP_NUDGE", True):
+        return ""
+    if category != "grep" or state.get("lsp_nudged"):
+        return ""
+    cwd_path = Path(norm["cwd"]) if norm["cwd"] else Path.cwd()
+    has_graph = repo_has_graphify(cwd_path)
+    has_lsp = repo_has_lsp_code(cwd_path)
+    if not (has_graph or has_lsp):
+        return ""
+    state["lsp_nudged"] = True
+    if has_graph:
+        return (
+            "Loop tip: this repo has graphify-out/ and LSP. Prefer LSP symbol navigation "
+            "or `graphify` queries over repeated grep for definitions, callers, and structure."
+        )
+    return (
+        "Loop tip: prefer LSP symbol navigation (definitions/references) over repeated "
+        "grep for code symbols — faster and uses fewer tokens."
+    )
+
+
+def format_response(harness: str, event: str, decision: str, reason: str, context_msgs: list[str]) -> dict:
+    joined = "\n\n".join(m for m in context_msgs if m)
+    if harness == "antigravity":
+        if event == "PreToolUse":
+            if decision == "deny":
+                return {"decision": "deny", "reason": reason}
+            return {"decision": "allow"}
+        if event == "PreInvocation":
+            if joined:
+                return {"injectSteps": [{"systemMessage": {"systemMessage": joined}}]}
+            return {}
+        if event == "Stop":
+            return {"decision": "allow"}
+        return {}
+
+    if harness == "opencode":
+        resp: dict = {"decision": decision}
+        if reason:
+            resp["reason"] = reason
+        if joined:
+            resp["additionalContext"] = joined
+        return resp
+
+    # Claude Code and Codex share hookSpecificOutput schema.
+    if event == "PreToolUse":
+        if decision == "deny":
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            }
+        if joined:
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "additionalContext": joined,
+                }
+            }
+        return {}
+
+    if event == "PostToolUse" and joined:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": joined,
+            }
+        }
+    return {}
+
+
+def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
+    norm = normalize_event(harness, cli_event, payload)
+    event = norm["event"]
+    category = classify_tool(norm["tool_name"], norm["tool_args"])
+    decision = "allow"
+    reason = ""
+    context_msgs: list[str] = []
+    nudge_fired = False
+    post_edit_ok: bool | None = None
+    post_edit_ms = 0
+
+    if mode in ("iterm2", "all"):
+        forward_iterm2(harness, norm, payload)
+
+    if mode in ("secret-guard", "all") and event == "PreToolUse" and category == "read":
+        for p in norm["paths"]:
+            if is_denied_secret_path(p):
+                decision = "deny"
+                reason = f"Reading '{p}' is blocked by global secret-file policy."
+                break
+
+    loop_enabled = mode in ("loop", "all") and not env_flag("AGENT_LOOP_DISABLE", False)
+    if loop_enabled and decision == "allow":
+        state = load_session_state(harness, norm["session_id"])
+        dirty_state = False
+
+        if event == "PreToolUse":
+            nudge = maybe_lsp_nudge(norm, category, state)
+            if nudge:
+                nudge_fired = True
+                dirty_state = True
+                if harness == "antigravity":
+                    state.setdefault("queued", []).append(nudge)
+                else:
+                    context_msgs.append(nudge)
+
+        elif event == "PostToolUse" and not norm["tool_error"] and (
+            category == "edit" or (harness == "opencode" and norm["tool_name"].lower() == "execute")
+        ):
+            targets = norm["paths"] if category == "edit" else recently_modified_git_files(norm["cwd"])
+            post_edit_ok, post_edit_ms, lint_msg = run_post_edit_check(targets, norm["cwd"])
+            if lint_msg:
+                if harness == "antigravity":
+                    state.setdefault("queued", []).append(lint_msg)
+                    dirty_state = True
+                else:
+                    context_msgs.append(lint_msg)
+
+        elif event == "PreInvocation" and harness == "antigravity":
+            queued = state.get("queued") or []
+            if queued:
+                context_msgs.extend(str(m) for m in queued)
+                state["queued"] = []
+                dirty_state = True
+
+        if dirty_state:
+            save_session_state(harness, norm["session_id"], state)
+
+    if mode in ("loop", "all") and event in ("PreToolUse", "PostToolUse", "SessionStart", "Stop"):
+        cwd_path = Path(norm["cwd"]) if norm["cwd"] else None
+        git_root = find_git_root(cwd_path) if cwd_path and cwd_path.exists() else None
+        record = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "harness": harness,
+            "session": norm["session_id"][:32],
+            "repo": git_root.name if git_root else (cwd_path.name if cwd_path else ""),
+            "event": event,
+            "tool": norm["tool_name"],
+            "cat": category,
+            "decision": decision,
+        }
+        if nudge_fired:
+            record["nudge"] = "lsp"
+        if post_edit_ok is not None:
+            record["post_edit_ok"] = post_edit_ok
+            record["post_edit_ms"] = post_edit_ms
+            if norm["paths"]:
+                record["file"] = os.path.basename(norm["paths"][0])
+        exp = os.environ.get("AGENT_EXPERIMENT_TAG")
+        if exp:
+            record["exp"] = exp
+        append_metric(record)
+
+    return format_response(harness, event, decision, reason, context_msgs)
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    harness = args[0] if len(args) >= 1 else "claude"
+    cli_event = args[1] if len(args) >= 2 and not args[1].startswith("--") else ""
+    mode = "all"
+    for i, arg in enumerate(args):
+        if arg == "--mode" and i + 1 < len(args):
+            mode = args[i + 1]
+    payload = read_payload()
+    response = process(harness, cli_event, mode, payload)
+    json.dump(response, sys.stdout)
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

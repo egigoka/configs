@@ -93,7 +93,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$(uname -s)\" = Darwin ] || exit 0; exec \"/Users/egigoka/.config/iterm2/it2\" handle-agent-hook"
+            "command": "python3 \"$HOME/.local/bin/agent-hook\" claude PostToolUse",
+            "timeout": 10
           }
         ]
       }
@@ -103,7 +104,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$(uname -s)\" = Darwin ] || exit 0; exec \"/Users/egigoka/.config/iterm2/it2\" handle-agent-hook"
+            "command": "python3 \"$HOME/.local/bin/agent-hook\" claude PreToolUse",
+            "timeout": 5
           }
         ]
       }
@@ -123,7 +125,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$(uname -s)\" = Darwin ] || exit 0; exec \"/Users/egigoka/.config/iterm2/it2\" handle-agent-hook"
+            "command": "python3 \"$HOME/.local/bin/agent-hook\" claude SessionStart",
+            "timeout": 5
           }
         ]
       }
@@ -133,7 +136,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$(uname -s)\" = Darwin ] || exit 0; exec \"/Users/egigoka/.config/iterm2/it2\" handle-agent-hook"
+            "command": "python3 \"$HOME/.local/bin/agent-hook\" claude Stop",
+            "timeout": 5
           }
         ]
       }

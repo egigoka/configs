@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""Metrics, git-outcome analyzer, diff guard, and pipeline benchmark tracker."""
+
+import argparse
+import collections
+import datetime
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+FIXUP_SUBJECT_RE = re.compile(r"\b(fix|fixup|revert|hotfix|regression|oops)\b", re.IGNORECASE)
+TEST_FILE_RE = re.compile(r"(test|spec)", re.IGNORECASE)
+ASSERT_REMOVED_RE = re.compile(
+    r"^-(?!--).*(?:\b(?:assert|expect|require)\b|\b(?:t\.(?:Error|Fatal)\w*|XCTAssert\w*|self\.assert\w*)|#(?:expect|require)\b)"
+)
+
+
+def state_root() -> Path:
+    custom = os.environ.get("AGENT_METRICS_DIR")
+    if custom:
+        return Path(custom).expanduser()
+    return Path.home() / ".local/state/agent-metrics"
+
+
+def events_path() -> Path:
+    custom = os.environ.get("AGENT_METRICS_FILE")
+    if custom:
+        return Path(custom).expanduser()
+    return state_root() / "events.jsonl"
+
+
+def benchmarks_path() -> Path:
+    return state_root() / "benchmarks.jsonl"
+
+
+def load_jsonl(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    rows: list[dict] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                rows.append(obj)
+        except ValueError:
+            continue
+    return rows
+
+
+def parse_ts(raw: str) -> datetime.datetime | None:
+    try:
+        return datetime.datetime.strptime(raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def summarize_events(rows: list[dict], days: int, repo_filter: str | None, exp_filter: str | None) -> dict:
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+    filtered = []
+    for r in rows:
+        ts = parse_ts(r.get("ts", ""))
+        if ts is not None and ts < cutoff:
+            continue
+        if repo_filter and r.get("repo") != repo_filter:
+            continue
+        if exp_filter and r.get("exp") != exp_filter:
+            continue
+        filtered.append(r)
+
+    by_harness: dict[str, dict] = {}
+    for r in filtered:
+        h = r.get("harness", "unknown")
+        bucket = by_harness.setdefault(
+            h,
+            {
+                "sessions": set(),
+                "pre_calls": 0,
+                "grep": 0,
+                "lsp": 0,
+                "edit": 0,
+                "read": 0,
+                "shell": 0,
+                "delegate": 0,
+                "nudges": 0,
+                "post_edit_runs": 0,
+                "post_edit_fails": 0,
+                "post_edit_ms": [],
+                "secret_denies": 0,
+            },
+        )
+        if r.get("session"):
+            bucket["sessions"].add(r["session"])
+        ev = r.get("event")
+        cat = r.get("cat")
+        if ev == "PreToolUse":
+            bucket["pre_calls"] += 1
+            if cat in bucket:
+                bucket[cat] += 1
+            if r.get("nudge") == "lsp":
+                bucket["nudges"] += 1
+            if r.get("decision") == "deny":
+                bucket["secret_denies"] += 1
+        elif ev == "PostToolUse" and "post_edit_ok" in r:
+            bucket["post_edit_runs"] += 1
+            if not r["post_edit_ok"]:
+                bucket["post_edit_fails"] += 1
+            bucket["post_edit_ms"].append(int(r.get("post_edit_ms", 0)))
+
+    summary = {}
+    for h, b in sorted(by_harness.items()):
+        total_search = b["grep"] + b["lsp"]
+        lsp_pct = round(100.0 * b["lsp"] / total_search, 1) if total_search else 0.0
+        avg_ms = round(statistics.mean(b["post_edit_ms"]), 1) if b["post_edit_ms"] else 0.0
+        summary[h] = {
+            "sessions": len(b["sessions"]),
+            "tool_calls": b["pre_calls"],
+            "grep": b["grep"],
+            "lsp": b["lsp"],
+            "lsp_share_pct": lsp_pct,
+            "nudges": b["nudges"],
+            "post_edit_runs": b["post_edit_runs"],
+            "post_edit_fails": b["post_edit_fails"],
+            "post_edit_avg_ms": avg_ms,
+            "secret_denies": b["secret_denies"],
+            "delegations": b["delegate"],
+        }
+    return summary
+
+
+def summarize_git(repo: Path, days: int) -> dict:
+    since = f"{days} days ago"
+    proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "log",
+            f"--since={since}",
+            "--no-merges",
+            "--format=COMMIT\t%H\t%ct\t%s",
+            "--numstat",
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return {"error": proc.stderr.strip()}
+
+    commits = []
+    cur = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("COMMIT\t"):
+            _, sha, ts, subject = line.split("\t", 3)
+            cur = {"sha": sha, "ts": int(ts), "subject": subject, "added": 0, "deleted": 0, "files": set()}
+            commits.append(cur)
+        elif cur is not None and "\t" in line:
+            parts = line.split("\t", 2)
+            if len(parts) == 3:
+                a, d, fname = parts
+                if a.isdigit():
+                    cur["added"] += int(a)
+                if d.isdigit():
+                    cur["deleted"] += int(d)
+                cur["files"].add(fname)
+
+    # Sort oldest -> newest to measure 48h follow-up fix/revert touches.
+    commits.sort(key=lambda c: c["ts"])
+    followups = 0
+    for idx, c in enumerate(commits):
+        window_end = c["ts"] + 48 * 3600
+        for later in commits[idx + 1 :]:
+            if later["ts"] > window_end:
+                break
+            if FIXUP_SUBJECT_RE.search(later["subject"]) and (c["files"] & later["files"]):
+                followups += 1
+                break
+
+    locs = [c["added"] + c["deleted"] for c in commits]
+    return {
+        "repo": repo.name,
+        "commits": len(commits),
+        "median_loc": round(statistics.median(locs), 1) if locs else 0.0,
+        "p90_loc": sorted(locs)[int(0.9 * (len(locs) - 1))] if locs else 0,
+        "fixup_48h_count": followups,
+        "fixup_48h_pct": round(100.0 * followups / len(commits), 1) if commits else 0.0,
+    }
+
+
+def cmd_diff_check(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    base = args.base
+    stat = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--numstat", base],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if stat.returncode != 0:
+        print(f"diff-check error: {stat.stderr.strip()}", file=sys.stderr)
+        return 2
+
+    added = deleted = files = 0
+    touched_tests: list[str] = []
+    for line in stat.stdout.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        files += 1
+        a, d, fname = parts
+        if a.isdigit():
+            added += int(a)
+        if d.isdigit():
+            deleted += int(d)
+        if TEST_FILE_RE.search(fname):
+            touched_tests.append(fname)
+
+    total_loc = added + deleted
+    warnings: list[str] = []
+    if args.max_loc and total_loc > args.max_loc:
+        warnings.append(f"DIFF_BLOAT: {total_loc} LOC (+{added}/-{deleted}) across {files} files exceeds budget {args.max_loc}")
+
+    removed_asserts = 0
+    if touched_tests:
+        diff = subprocess.run(
+            ["git", "-C", str(repo), "diff", "-U0", base, "--", *touched_tests],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        for line in diff.stdout.splitlines():
+            if ASSERT_REMOVED_RE.search(line):
+                removed_asserts += 1
+        if removed_asserts > 0:
+            warnings.append(
+                f"TEST_ASSERT_REMOVED: {removed_asserts} assertion line(s) removed/modified in {len(touched_tests)} test file(s) — verify no regression test was weakened"
+            )
+
+    result = {
+        "repo": repo.name,
+        "base": base,
+        "files": files,
+        "added": added,
+        "deleted": deleted,
+        "total_loc": total_loc,
+        "removed_test_assertions": removed_asserts,
+        "warnings": warnings,
+    }
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"{repo.name}: +{added}/-{deleted} ({total_loc} LOC, {files} files)")
+        for w in warnings:
+            print(f"  WARN: {w}")
+    return 1 if (warnings and args.strict) else 0
+
+
+def cmd_install_git_hook(args: argparse.Namespace) -> int:
+    hook_bin = Path.home() / ".local/bin/agent-pre-push"
+    if not hook_bin.exists():
+        hook_bin = Path(__file__).resolve().parent / "agent-pre-push.py"
+    installed = 0
+    for raw in args.repos:
+        repo = Path(raw).expanduser().resolve()
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--git-common-dir"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            print(f"skip (not a git repo): {repo}", file=sys.stderr)
+            continue
+        common = Path(proc.stdout.strip())
+        if not common.is_absolute():
+            common = (repo / common).resolve()
+        hooks_dir = common / "hooks"
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        target = hooks_dir / "pre-push"
+        marker = "# managed-by: agent-metrics install-git-hook"
+        if target.exists() and not target.is_symlink():
+            body = target.read_text(encoding="utf-8", errors="replace")
+            if marker not in body and "agent-pre-push" not in body:
+                print(f"skip (existing custom pre-push): {target}", file=sys.stderr)
+                continue
+        script = f"#!/bin/sh\n{marker}\nexec {hook_bin} \"$@\"\n"
+        target.write_text(script, encoding="utf-8")
+        target.chmod(0o755)
+        installed += 1
+        print(f"installed: {target}")
+    return 0 if installed or not args.repos else 1
+
+
+def parse_skill_frontmatter(skill_md: Path) -> tuple[str, str, bool]:
+    text = skill_md.read_text(encoding="utf-8", errors="replace")
+    name = skill_md.parent.name
+    desc = ""
+    disabled = False
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) >= 3:
+            fm = parts[1]
+            m_name = re.search(r"^name:\s*(.+)$", fm, re.MULTILINE)
+            if m_name:
+                name = m_name.group(1).strip().strip("\"'")
+            m_desc = re.search(r"^description:\s*(.+)$", fm, re.MULTILINE)
+            if m_desc:
+                desc = m_desc.group(1).strip().strip("\"'")
+            if re.search(r"^disable-model-invocation:\s*true\b", fm, re.MULTILINE):
+                disabled = True
+    return name, desc, disabled
+
+
+def cmd_prune_audit(args: argparse.Namespace) -> int:
+    skills_dir = Path(args.skills_dir).expanduser().resolve()
+    if not skills_dir.is_dir():
+        print(f"skills dir not found: {skills_dir}", file=sys.stderr)
+        return 2
+
+    skills = []
+    for entry in sorted(skills_dir.iterdir()):
+        md = entry / "SKILL.md"
+        if md.is_file():
+            name, desc, disabled = parse_skill_frontmatter(md)
+            size_bytes = md.stat().st_size
+            skills.append({
+                "dir": entry.name,
+                "name": name,
+                "desc_chars": len(desc),
+                "file_bytes": size_bytes,
+                "disabled": disabled,
+            })
+
+    events = load_jsonl(events_path())
+    skill_hits: collections.Counter[str] = collections.Counter()
+    for r in events:
+        if r.get("tool", "").lower() == "skill":
+            skill_hits[r.get("file", "")] += 1
+
+    active_skills = [s for s in skills if not s["disabled"]]
+    total_meta_chars = sum(len(s["name"]) + s["desc_chars"] + 20 for s in active_skills)
+    est_prompt_tokens = round(total_meta_chars / 4)
+
+    # Group by prefix family to surface overlapping clusters (e.g. caveman-*, swiftui-*, principle-*).
+    families: dict[str, list[str]] = collections.defaultdict(list)
+    for s in skills:
+        prefix = s["dir"].split("-", 1)[0]
+        families[prefix].append(s["dir"])
+    clusters = {k: v for k, v in sorted(families.items()) if len(v) >= 3}
+
+    if args.json:
+        print(json.dumps({
+            "total_skills": len(skills),
+            "model_visible_skills": len(active_skills),
+            "disabled_model_invocation": len(skills) - len(active_skills),
+            "est_system_prompt_tokens": est_prompt_tokens,
+            "clusters": clusters,
+            "skills": skills,
+        }, indent=2))
+        return 0
+
+    print(f"# Skill Harness Audit ({skills_dir})")
+    print(f"- Total skills: **{len(skills)}** ({len(active_skills)} injected into model prompts, {len(skills) - len(active_skills)} manual-only)")
+    print(f"- Estimated system-prompt metadata overhead per turn: **~{est_prompt_tokens} tokens** ({total_meta_chars} chars)")
+    if clusters:
+        print("\n## Overlapping Clusters (3+ skills sharing prefix — subtraction candidates)")
+        for prefix, names in clusters.items():
+            print(f"- `{prefix}-*` ({len(names)}): {', '.join(names)}")
+    largest = sorted(skills, key=lambda s: -s["file_bytes"])[:8]
+    print("\n## Largest SKILL.md Files")
+    for s in largest:
+        flag = " [manual-only]" if s["disabled"] else ""
+        print(f"- `{s['dir']}`: {s['file_bytes']} bytes (desc {s['desc_chars']} chars){flag}")
+    return 0
+
+
+def cmd_log_bench(args: argparse.Namespace) -> int:
+    data = json.loads(args.json)
+    data.setdefault("ts", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    path = benchmarks_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(data, separators=(",", ":")) + "\n")
+    print(f"Logged benchmark row to {path}")
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    events = load_jsonl(events_path())
+    event_summary = summarize_events(events, args.days, args.repo_name, args.experiment)
+    benches = load_jsonl(benchmarks_path())
+    if args.experiment:
+        benches = [b for b in benches if b.get("exp") == args.experiment]
+
+    git_summary = summarize_git(Path(args.repo).resolve(), args.days) if args.repo else None
+
+    if args.json:
+        print(json.dumps({"events": event_summary, "git": git_summary, "benchmarks": benches}, indent=2))
+        return 0
+
+    print(f"# Agent Loop Metrics (last {args.days}d)")
+    if event_summary:
+        print("\n## Hook Telemetry by Harness")
+        print("| Harness | Sessions | Calls | Grep | LSP/Graph | LSP % | Nudges | Post-Edit Runs | Inline Catches | Avg ms |")
+        print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for h, s in event_summary.items():
+            print(
+                f"| {h} | {s['sessions']} | {s['tool_calls']} | {s['grep']} | {s['lsp']} | "
+                f"{s['lsp_share_pct']}% | {s['nudges']} | {s['post_edit_runs']} | "
+                f"{s['post_edit_fails']} | {s['post_edit_avg_ms']} |"
+            )
+    else:
+        print("\nNo hook telemetry events yet.")
+
+    if git_summary and "error" not in git_summary:
+        print(
+            f"\n## Git Outcomes ({git_summary['repo']})\n"
+            f"- Commits: {git_summary['commits']} | Median LOC: {git_summary['median_loc']} | "
+            f"p90 LOC: {git_summary['p90_loc']} | 48h fix/revert rate: {git_summary['fixup_48h_pct']}% "
+            f"({git_summary['fixup_48h_count']}/{git_summary['commits']})"
+        )
+
+    if benches:
+        print("\n## Pipeline Benchmarks")
+        print("| Pipeline | Model | Task | Wall s | LOC | Tests | Size Viol | Complexity Δ | Cold Read | Blockers (Act/Tot) |")
+        print("| --- | --- | --- | ---: | ---: | --- | ---: | --- | --- | --- |")
+        for b in benches[-20:]:
+            act = b.get("blockers_actionable", 0)
+            tot = b.get("blockers_raised", 0)
+            print(
+                f"| {b.get('pipeline','')} | {b.get('model','')} | {b.get('task','')} | "
+                f"{b.get('wall_s','')} | {b.get('loc','')} | {b.get('tests','')} | "
+                f"{b.get('size_violations','')} | {b.get('complexity_delta','')} | "
+                f"{b.get('cold_read','')} | {act}/{tot} |"
+            )
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="agent-metrics")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_rep = sub.add_parser("report", help="Print telemetry, git outcomes, and benchmark scorecard")
+    p_rep.add_argument("--days", type=int, default=7)
+    p_rep.add_argument("--repo", help="Git repo path for commit/fixup metrics")
+    p_rep.add_argument("--repo-name", help="Filter telemetry events by repo basename")
+    p_rep.add_argument("--experiment", help="Filter telemetry/benchmarks by experiment tag")
+    p_rep.add_argument("--json", action="store_true")
+    p_rep.set_defaults(func=cmd_report)
+
+    p_diff = sub.add_parser("diff-check", help="Check diff size budget and removed test assertions")
+    p_diff.add_argument("--repo", default=".")
+    p_diff.add_argument("--base", default="HEAD")
+    p_diff.add_argument("--max-loc", type=int, default=500)
+    p_diff.add_argument("--strict", action="store_true")
+    p_diff.add_argument("--json", action="store_true")
+    p_diff.set_defaults(func=cmd_diff_check)
+
+    p_bench = sub.add_parser("log-bench", help="Append a pipeline benchmark row")
+    p_bench.add_argument("--json", required=True)
+    p_bench.set_defaults(func=cmd_log_bench)
+
+    p_hook = sub.add_parser("install-git-hook", help="Install agent-pre-push hook into one or more git repos")
+    p_hook.add_argument("repos", nargs="+")
+    p_hook.set_defaults(func=cmd_install_git_hook)
+
+    p_prune = sub.add_parser("prune-audit", help="Audit skill count, prompt token overhead, and overlapping clusters")
+    p_prune.add_argument("--skills-dir", default=str(Path.home() / "configs/opencode-macos/skills"))
+    p_prune.add_argument("--json", action="store_true")
+    p_prune.set_defaults(func=cmd_prune_audit)
+
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
