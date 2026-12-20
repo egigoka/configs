@@ -49,13 +49,15 @@ one appears.
 3. **Prove it.** Get proof for every change you made (see "Proof") and run `agent-metrics diff-check --base <base>` to verify no regression assertions were silently weakened.
 4. **Cold read + 1-round cross-family gate.** For diffs > 30 LOC (in T3 Code via `delegate_task`), run in parallel: (a) a diff-only Cold Read (`gpt-6.3-astra`, `low` — standard, never `-fast`) verifying intent match and test integrity, and (b) a 1-round cross-family blockers-only review (opposite approved model at `high`: `gpt-6.3-astra`, `claude-opus-5-5`, `gemini-4-neon`, or latest `claude-fable`; concrete `file:line` + trigger proof only). Fix real blockers and rerun checks.
 5. **File the PR** with the `file-pr` skill. Rebase onto the latest default
-   branch first. Add one short line to the description that says how you proved
-   the change (plus measured build/test times vs base).
+   branch first. Include measured build/test times vs base, how you proved the
+   change, and before/after visual proof (video for motion/interaction flows,
+   screenshots for static UI changes, or text summary only when neither applies).
 6. **Babysit the PR** with the `babysit-pr` skill. Fix real findings and CI
    failures. Get proof for each fix before you push it.
 7. **Merge** when the merge gate passes (unless a Risk Stop-Trigger downgrades to `full-stop`).
 8. **Report** in your final message: the PR link, the merge commit, your proof,
-   cold-read grade, and each decision you made for the user.
+   cold-read grade, before/after video or screenshots (or text summary when
+   non-visual) shown directly to the user, and each decision you made for the user.
 
 Stay active from step 1 to step 7. If you end your turn while checks or bots are
 pending, the work stops, because nobody will prompt you again. Wait with the

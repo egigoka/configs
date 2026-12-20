@@ -5,6 +5,11 @@ after long process is done, notify user by using `~/.scripts/notify.py your mess
 
 include measured build and test times (vs base branch when available) in every PR description; if build or test time increased, investigate and fix the regression in the PR
 
+visual proof in PRs and user replies (capture before editing when changing UI):
+- if behavior involves motion, interaction, or a multi-step flow: include before and after video in the PR and show both directly to the user
+- else if UI/layout/visual change where video is not applicable: include before and after screenshots in the PR and show both directly to the user
+- if neither applies (non-visual/backend/CLI/config): include a concise text summary of changes in the PR and show it to the user
+
 ## Automatic Agentic Workflow (all harnesses)
 - Approved models only: `gpt-6.3-astra` (standard, never `-fast`), `gemini-4-neon`, `claude-opus-5-5`, latest `claude-fable`. Never route to Sol, Terra, or DeepSeek.
 - History first: before editing existing code or reviewing a diff, run `git log -n 5 --stat -- <touched-dir>` to catch companion files, ledgers, and prior invariants.

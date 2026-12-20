@@ -41,6 +41,12 @@ If model identity is unavailable, name the harness without guessing a model.
 Before submission, check the title, description, quotes, and attachments for
 secrets and private details.
 
+Include before/after visual proof in the PR description and show it directly to
+the user in your final reply (capture "before" prior to editing UI):
+- Motion, animation, interaction, or multi-step UI flow: before and after video.
+- Static UI, layout, or styling change where video is not applicable: before and after screenshots.
+- Neither applies (backend, CLI, config, pure refactor): concise text summary only.
+
 Open a real PR rather than a draft so review bots run. If `gh pr create` fails
 because the GraphQL rate limit is used up, open it through REST with
 `gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`. If the user also asked
