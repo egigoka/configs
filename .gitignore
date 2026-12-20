@@ -126,9 +126,9 @@ opencode-*/package.json
 opencode-*/package-lock.json
 opencode-*/bun.lock
 opencode-*/service.json
-opencode-*/service-daily.json
+opencode-*/service-*.json
 kilo-*/service.json
-kilo-*/service-daily.json
+kilo-*/service-*.json
 kilo-*/openai-accounts.json
 kilo-*/codex-accounts.json
 kilo-*/codex-accounts.json.lock

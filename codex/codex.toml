@@ -1,6 +1,6 @@
 personality = "pragmatic"
-model = "gpt-6.1-sol"
-model_reasoning_effort = "xhigh"
+model = "gpt-6.3-astra"
+model_reasoning_effort = "high"
 model_auto_compact_token_limit = 100000
 
 notify = ["/Users/egigoka/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient", "turn-ended"]
@@ -64,6 +64,7 @@ enabled = false
 
 [tui]
 screen_reader_detection_done = true
+recap_2026_seen = true
 
 [tui.model_availability_nux]
 "gpt-5.5" = 4
@@ -128,6 +129,15 @@ enabled = false
 [hooks.state."/Users/egigoka/.codex/hooks.json:user_prompt_submit:0:0"]
 trusted_hash = "sha256:ea3e6ec9d07c882a972f5b12f7944f1b59c795edbdec74234e9a5b98883c0669"
 enabled = false
+
+[hooks.state."/Users/egigoka/.codex-2/hooks.json:pre_tool_use:0:0"]
+trusted_hash = "sha256:3febfc10ba45d8b3b95d8660f0274581251c2b5b181bf16de3eff014217a84df"
+
+[hooks.state."/Users/egigoka/.codex-2/hooks.json:post_tool_use:0:0"]
+trusted_hash = "sha256:0fdf32177f055220338840ae07e2e1d685fc2faf46e7e45996722933d91a08aa"
+
+[hooks.state."/Users/egigoka/.codex-2/hooks.json:user_prompt_submit:0:0"]
+trusted_hash = "sha256:ea3e6ec9d07c882a972f5b12f7944f1b59c795edbdec74234e9a5b98883c0669"
 
 [mcp_servers.rea]
 command = "rea"
