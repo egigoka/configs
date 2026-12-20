@@ -270,6 +270,31 @@ if status is-interactive
       command ssh -o AddKeysToAgent=no -o UseKeychain=no $argv
     end
 
+    function sshunlock --description "Unlock temporary SSH key copies for hosts without connecting"
+      if test (count $argv) -eq 0
+        echo "Usage: sshunlock <host>..." >&2
+        return 1
+      end
+
+      set -l failed 0
+      for host in $argv
+        set -l unlocked_keys (_ssh_unlock_identities -- "$host")
+        set -l unlock_status $status
+        if test $unlock_status -eq 130
+          return 130
+        else if test $unlock_status -ne 0
+          set failed 1
+        else if test (count $unlocked_keys) -eq 0
+          echo "sshunlock: no identity files found for $host" >&2
+          set failed 1
+        end
+      end
+
+      return $failed
+    end
+
+    abbr --add sshunlockall --position command sshunlock hetzner beyondt workt oracle hostingby steamdecklocal proxmoxlocal oyanlocal
+
     # gdu homebrew
     alias gdu=gdu-go
 
