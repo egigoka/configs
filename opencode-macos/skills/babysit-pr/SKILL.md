@@ -48,10 +48,10 @@ It prints one line per real event. It exits 0 when the `--until` condition is
 met or the PR merges, 1 when it needs you (a required check failed, conflicts,
 unresolved threads, PR closed), and 2 on bad input.
 
-- `ready` (default): required checks green, Greptile or Macroscope reviewed the
-  head, and no unresolved threads. Use this to babysit.
-- `green`: required checks only. Use it when the repo has no Greptile or
-  Macroscope.
+- `ready` (default): required checks green, a review bot (Greptile, Macroscope,
+  or CodeRabbit) reviewed the head, and no unresolved threads. Use this to babysit.
+- `green`: required checks only. Use it on repos with no review bot installed
+  (for example private repos without CodeRabbit/Greptile/Macroscope).
 - `any-change`: exit on the first event.
 
 In Claude Code, run it with the Monitor tool (`timeout_ms: 3600000`), so each
@@ -83,8 +83,10 @@ with a written reason when dismissing false positives.
 If the repo has `.macroscope/check-run-agents/*.md`, read those rules before you
 reply to a Macroscope finding. Its findings cite them.
 
-CodeRabbit is advisory. Treat its findings like any other finding, but never
-wait for it and never hold a merge for it.
+CodeRabbit is enabled on all public `egigoka` and `Pomodoro-Everywhere` repos.
+Wait for CodeRabbit to finish on the latest head before merging public PRs.
+Verify every CodeRabbit finding against source: fix real bugs, and reply with
+concrete evidence before resolving false positives or out-of-scope nits.
 
 If a review bot leaves feedback you believe is not worth addressing, reply with
 a written reason and resolve the comment. Use the `leaving-pr-comments` skill
