@@ -61,21 +61,9 @@ def parse_ts(raw: str) -> datetime.datetime | None:
         return None
 
 
-def summarize_events(rows: list[dict], days: int, repo_filter: str | None, exp_filter: str | None) -> dict:
-    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
-    filtered = []
-    for r in rows:
-        ts = parse_ts(r.get("ts", ""))
-        if ts is not None and ts < cutoff:
-            continue
-        if repo_filter and r.get("repo") != repo_filter:
-            continue
-        if exp_filter and r.get("exp") != exp_filter:
-            continue
-        filtered.append(r)
-
+def summarize_events(rows: list[dict]) -> dict:
     by_harness: dict[str, dict] = {}
-    for r in filtered:
+    for r in rows:
         h = r.get("harness", "unknown")
         bucket = by_harness.setdefault(
             h,
@@ -134,15 +122,18 @@ def summarize_events(rows: list[dict], days: int, repo_filter: str | None, exp_f
     return summary
 
 
-def summarize_git(repo: Path, days: int) -> dict:
-    since = f"{days} days ago"
+def summarize_git(repo: Path, days: int, now: int) -> dict:
+    period = days * 86400
+    window = 48 * 3600
+    mature = now - window
     proc = subprocess.run(
         [
             "git",
             "-C",
             str(repo),
             "log",
-            f"--since={since}",
+            f"--since=@{mature - 2 * period}",
+            f"--until=@{now}",
             "--no-merges",
             "--format=COMMIT\t%H\t%ct\t%s",
             "--numstat",
@@ -171,26 +162,31 @@ def summarize_git(repo: Path, days: int) -> dict:
                     cur["deleted"] += int(d)
                 cur["files"].add(fname)
 
-    # Sort oldest -> newest to measure 48h follow-up fix/revert touches.
-    commits.sort(key=lambda c: c["ts"])
-    followups = 0
-    for idx, c in enumerate(commits):
-        window_end = c["ts"] + 48 * 3600
-        for later in commits[idx + 1 :]:
-            if later["ts"] > window_end:
-                break
-            if FIXUP_SUBJECT_RE.search(later["subject"]) and (c["files"] & later["files"]):
-                followups += 1
-                break
+    # Recent fixes count as evidence even while their own observation window is open.
+    next_fix = {}
+    for c in sorted(commits, key=lambda c: c["ts"], reverse=True):
+        c["followup"] = any(f in next_fix and next_fix[f] <= c["ts"] + window for f in c["files"])
+        if FIXUP_SUBJECT_RE.search(c["subject"]):
+            next_fix.update(dict.fromkeys(c["files"], c["ts"]))
 
-    locs = [c["added"] + c["deleted"] for c in commits]
+    def outcomes(end: int) -> dict:
+        eligible = [c for c in commits if end - period < c["ts"] <= end]
+        count = sum(c["followup"] for c in eligible)
+        return {
+            "fixup_48h_count": count,
+            "fixup_48h_eligible": len(eligible),
+            "fixup_48h_pct": round(100 * count / len(eligible), 1) if eligible else None,
+        }
+
+    locs = [c["added"] + c["deleted"] for c in commits if c["ts"] > now - period]
     return {
         "repo": repo.name,
-        "commits": len(commits),
+        "commits": len(locs),
         "median_loc": round(statistics.median(locs), 1) if locs else 0.0,
         "p90_loc": sorted(locs)[int(0.9 * (len(locs) - 1))] if locs else 0,
-        "fixup_48h_count": followups,
-        "fixup_48h_pct": round(100.0 * followups / len(commits), 1) if commits else 0.0,
+        "fixup_48h_pending": sum(c["ts"] > mature for c in commits),
+        **outcomes(mature),
+        "previous": outcomes(mature - period),
     }
 
 
@@ -382,7 +378,22 @@ def cmd_prune_audit(args: argparse.Namespace) -> int:
 
 
 def cmd_log_bench(args: argparse.Namespace) -> int:
-    data = json.loads(args.json)
+    return append_benchmark(json.loads(args.json))
+
+
+def cmd_log_review(args: argparse.Namespace) -> int:
+    if not 0 <= args.fixed <= args.raised:
+        print("Expected 0 <= fixed <= raised", file=sys.stderr)
+        return 2
+    return append_benchmark({
+        "kind": "review", "repo": Path(args.repo).expanduser().resolve().name,
+        "reviewer": args.reviewer, "cold_read": args.cold_read,
+        "blockers_raised": args.raised, "blockers_actionable": args.fixed,
+        "exp": os.environ.get("AGENT_EXPERIMENT_TAG"),
+    })
+
+
+def append_benchmark(data: dict) -> int:
     data.setdefault("ts", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     path = benchmarks_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -392,40 +403,91 @@ def cmd_log_bench(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_report(args: argparse.Namespace) -> int:
-    events = load_jsonl(events_path())
-    event_summary = summarize_events(events, args.days, args.repo_name, args.experiment)
-    benches = load_jsonl(benchmarks_path())
-    if args.experiment:
-        benches = [b for b in benches if b.get("exp") == args.experiment]
+def summarize_reviews(rows: list[dict]) -> dict:
+    reviews = {}
+    for r in rows:
+        if r.get("kind") != "review":
+            continue
+        reviewer = r.get("reviewer")
+        raised, fixed = r.get("blockers_raised"), r.get("blockers_actionable")
+        if not (isinstance(reviewer, str) and reviewer and r.get("cold_read") in ("match", "drift")
+                and type(raised) is int and type(fixed) is int and 0 <= fixed <= raised):
+            continue
+        stats = reviews.setdefault(reviewer, {"runs": 0, "drift": 0, "raised": 0, "fixed": 0})
+        stats["runs"] += 1
+        stats["drift"] += r["cold_read"] == "drift"
+        stats["raised"] += raised
+        stats["fixed"] += fixed
+    for s in reviews.values():
+        s["actionable_pct"] = round(100 * s["fixed"] / s["raised"], 1) if s["raised"] else None
+    return reviews
 
-    git_summary = summarize_git(Path(args.repo).resolve(), args.days) if args.repo else None
+
+def rate(pct: float | None, hits: int, total: int) -> str:
+    return f"{pct}% ({hits}/{total})" if total else "n/a (no sample)"
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cutoff = now - datetime.timedelta(days=args.days)
+    repo = Path(args.repo).expanduser().resolve() if args.repo else None
+    name = args.repo_name or (repo.name if repo else None)
+
+    def selected(path: Path) -> list[dict]:
+        return [
+            r for r in load_jsonl(path)
+            if (not name or r.get("repo") == name)
+            and (not args.experiment or r.get("exp") == args.experiment)
+            and (ts := parse_ts(r.get("ts"))) is not None and cutoff < ts <= now
+        ]
+
+    event_summary = summarize_events(selected(events_path()))
+    rows = selected(benchmarks_path())
+    reviews = summarize_reviews(rows)
+    benches = [b for b in rows if b.get("kind") != "review"]
+    git_summary = summarize_git(repo, args.days, int(now.timestamp())) if repo else None
 
     if args.json:
-        print(json.dumps({"events": event_summary, "git": git_summary, "benchmarks": benches}, indent=2))
+        print(json.dumps({"events": event_summary, "git": git_summary, "benchmarks": benches, "reviews": reviews}, indent=2))
         return 0
 
-    print(f"# Agent Loop Metrics (last {args.days}d)")
+    print(f"# Agent Loop Metrics (last {args.days}d, {name or 'all repos'})")
     if event_summary:
         print("\n## Hook Telemetry by Harness")
         print("| Harness | Sessions | Calls | Grep | LSP/Graph | LSP % | Nudges | Post-Edit Runs | Inline Catches | Avg ms |")
         print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
         for h, s in event_summary.items():
+            share = f"{s['lsp_share_pct']}%" if s["grep"] + s["lsp"] else "n/a"
+            latency = s["post_edit_avg_ms"] if s["post_edit_runs"] else "n/a"
             print(
                 f"| {h} | {s['sessions']} | {s['tool_calls']} | {s['grep']} | {s['lsp']} | "
-                f"{s['lsp_share_pct']}% | {s['nudges']} | {s['post_edit_runs']} | "
-                f"{s['post_edit_fails']} | {s['post_edit_avg_ms']} |"
+                f"{share} | {s['nudges']} | {s['post_edit_runs']} | "
+                f"{s['post_edit_fails']} | {latency} |"
             )
     else:
-        print("\nNo hook telemetry events yet.")
+        print("\nNo hook events recorded for this selection.")
 
-    if git_summary and "error" not in git_summary:
+    if git_summary and "error" in git_summary:
+        print(f"Git outcomes unavailable: {git_summary['error']}", file=sys.stderr)
+    elif git_summary:
         print(
             f"\n## Git Outcomes ({git_summary['repo']})\n"
             f"- Commits: {git_summary['commits']} | Median LOC: {git_summary['median_loc']} | "
-            f"p90 LOC: {git_summary['p90_loc']} | 48h fix/revert rate: {git_summary['fixup_48h_pct']}% "
-            f"({git_summary['fixup_48h_count']}/{git_summary['commits']})"
+            f"p90 LOC: {git_summary['p90_loc']}\n"
+            f"- Same-file fix/revert within 48h (proxy, {git_summary['fixup_48h_pending']} pending)"
         )
+        for label, s in [(f"{args.days}d ending 48h ago", git_summary), (f"Previous {args.days}d", git_summary["previous"])]:
+            print(f"  - {label}: " + rate(s["fixup_48h_pct"], s["fixup_48h_count"], s["fixup_48h_eligible"]))
+
+    print("\n## Recorded reviews")
+    if not reviews:
+        print("No review outcomes recorded for this selection.")
+    for reviewer, s in sorted(reviews.items()):
+        fixed = rate(s["actionable_pct"], s["fixed"], s["raised"])
+        if s["fixed"] * 100 < 40 * s["raised"]:
+            fixed += " (below 40%)"
+        label = "review" if s["runs"] == 1 else "reviews"
+        print(f"- {reviewer}: {s['runs']} {label} | blockers fixed/raised: {fixed} | Cold Read drift: {s['drift']}/{s['runs']}")
 
     if benches:
         print("\n## Pipeline Benchmarks")
@@ -449,8 +511,8 @@ def main() -> int:
 
     p_rep = sub.add_parser("report", help="Print telemetry, git outcomes, and benchmark scorecard")
     p_rep.add_argument("--days", type=int, default=7)
-    p_rep.add_argument("--repo", help="Git repo path for commit/fixup metrics")
-    p_rep.add_argument("--repo-name", help="Filter telemetry events by repo basename")
+    p_rep.add_argument("--repo", help="Git repo root. Filters telemetry and benchmarks by basename")
+    p_rep.add_argument("--repo-name", help="Override telemetry and benchmark repo basename")
     p_rep.add_argument("--experiment", help="Filter telemetry/benchmarks by experiment tag")
     p_rep.add_argument("--json", action="store_true")
     p_rep.set_defaults(func=cmd_report)
@@ -466,6 +528,14 @@ def main() -> int:
     p_bench = sub.add_parser("log-bench", help="Append a pipeline benchmark row")
     p_bench.add_argument("--json", required=True)
     p_bench.set_defaults(func=cmd_log_bench)
+
+    p_review = sub.add_parser("log-review", help="Record one completed review and Cold Read")
+    p_review.add_argument("--repo", default=".", help="Git repo root")
+    p_review.add_argument("--reviewer", required=True)
+    p_review.add_argument("--cold-read", choices=("match", "drift"), required=True)
+    p_review.add_argument("--raised", type=int, required=True)
+    p_review.add_argument("--fixed", type=int, required=True)
+    p_review.set_defaults(func=cmd_log_review)
 
     p_hook = sub.add_parser("install-git-hook", help="Install agent-pre-push hook into one or more git repos")
     p_hook.add_argument("repos", nargs="+")

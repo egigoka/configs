@@ -58,4 +58,4 @@ If no provable blocker exists, reply strictly: `VERDICT: APPROVE (0 blockers)`.
 
 - If Cold Read drifts from intent or flags weakened tests, audit and fix before shipping.
 - Verify every `B#` against source before changing code. Fix real blockers with the smallest change; decline false positives with evidence.
-- Log the review outcome (`agent-metrics log-bench`) when benchmarking pipelines so you track reviewer actionable rate (`fixed / raised`); if a model's actionable rate drops below 40%, stop using it as reviewer.
+- Follow the shared instructions to record each completed gate once with `agent-metrics log-review`. The weekly report flags low signal for investigation. Zero raised blockers gives no actionable rate.

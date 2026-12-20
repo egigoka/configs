@@ -479,7 +479,6 @@ def format_response(harness: str, event: str, decision: str, reason: str, contex
             return {
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
-                    "permissionDecision": "allow",
                     "additionalContext": joined,
                 }
             }

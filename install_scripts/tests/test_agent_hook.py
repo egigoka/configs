@@ -5,6 +5,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -56,8 +57,77 @@ class AgentHookAndMetricsTests(unittest.TestCase):
                 first = self.run_hook(harness, "PreToolUse", payload)
                 ctx = first.get("hookSpecificOutput", {}).get("additionalContext", "")
                 self.assertIn("graphify-out/", ctx)
+                self.assertNotIn("permissionDecision", first["hookSpecificOutput"])
                 second = self.run_hook(harness, "PreToolUse", payload)
                 self.assertEqual(second, {})
+
+    def metrics(self, *args, expected=0):
+        proc = subprocess.run(
+            ["python3", str(METRICS), *args], env=self.env, text=True, capture_output=True, timeout=8
+        )
+        self.assertEqual(proc.returncode, expected, proc.stderr)
+        return proc.stdout
+
+    def test_weekly_report_scopes_events_and_benchmarks(self):
+        self.metrics_dir.mkdir()
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        rows = [
+            {"repo": repo, "ts": ts, "event": "PreToolUse", "harness": "claude"}
+            for repo, ts in [(self.repo.name, now), ("elsewhere", now), (self.repo.name, "2000-01-01T00:00:00Z"),
+                             (self.repo.name, "invalid"), (self.repo.name, "2099-01-01T00:00:00Z")]
+        ]
+        for name in ("events", "benchmarks"):
+            (self.metrics_dir / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        data = json.loads(self.metrics("report", "--repo", str(self.repo), "--json"))
+        self.assertEqual(data["events"]["claude"]["tool_calls"], 1)
+        self.assertEqual(data["benchmarks"], rows[:1])
+
+    def test_review_results_distinguish_no_findings_from_rejected_findings(self):
+        args = ("log-review", "--repo", str(self.repo), "--reviewer", "claude-opus-5-5")
+        self.metrics("log-bench", "--json", json.dumps({"repo": self.repo.name, "kind": "review"}))
+        self.metrics(*args, "--cold-read", "match", "--raised", "0", "--fixed", "1", expected=2)
+        self.metrics(*args, "--cold-read", "match", "--raised", "0", "--fixed", "0")
+        report = ("report", "--repo-name", self.repo.name, "--json")
+        summary = json.loads(self.metrics(*report))["reviews"]["claude-opus-5-5"]
+        self.assertIsNone(summary["actionable_pct"])
+        text = self.metrics(*report[:-1])
+        self.assertNotIn("below 40%", text)
+        self.assertIn("1 review |", text)
+        self.metrics(*args, "--cold-read", "drift", "--raised", "2", "--fixed", "1")
+        summary = json.loads(self.metrics(*report))["reviews"]["claude-opus-5-5"]
+        self.assertEqual(summary, {"runs": 2, "drift": 1, "raised": 2, "fixed": 1, "actionable_pct": 50.0})
+        self.metrics(*args, "--cold-read", "match", "--raised", "1", "--fixed", "0")
+        self.assertIn("33.3% (1/3) (below 40%)", self.metrics(*report[:-1]))
+
+    def test_git_followups_compare_complete_windows_only(self):
+        repo = self.dir / "history"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=Tester", "-c", "user.email=t@t.local",
+               "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q"], check=True)
+
+        def commit(hours_ago, subject):
+            date = f"@{int(time.time()) - hours_ago * 3600} +0000"
+            (repo / "app.py").write_text(subject)
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-qm", subject], check=True,
+                           env=dict(self.env, GIT_COMMITTER_DATE=date, GIT_AUTHOR_DATE=date))
+
+        def report():
+            return json.loads(self.metrics("report", "--repo", str(repo), "--json"))["git"]
+
+        commit(240, "older change")
+        self.assertIsNone(report()["fixup_48h_pct"])
+        commit(60, "feature")
+        commit(24, "fix feature")
+        commit(1, "fix again")
+        stats = report()
+        self.assertEqual(stats["commits"], 3)
+        self.assertEqual(stats["fixup_48h_pending"], 2)
+        self.assertEqual(stats["fixup_48h_eligible"], 1)
+        self.assertEqual(stats["fixup_48h_pct"], 100.0)
+        self.assertEqual(stats["previous"]["fixup_48h_pct"], 0.0)
+        self.assertEqual(stats["previous"]["fixup_48h_eligible"], 1)
 
     def test_antigravity_queues_nudge_and_post_edit_to_pre_invocation(self):
         agent_dir = self.repo / ".agent"
