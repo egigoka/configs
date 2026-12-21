@@ -351,33 +351,47 @@ def forward_iterm2(harness: str, norm: dict, payload: dict) -> None:
         pass
 
 
+EDIT_INTENT_RE = re.compile(r"write|edit|patch|replace|apply|rename", re.IGNORECASE)
+
+
+def git_roots_under(cwd: str) -> list[Path]:
+    """The repo containing cwd, or its direct child repos when cwd is a multi-repo
+    workspace root (e.g. ~/Developer/pomodorough holds six repos, none at the top)."""
+    base = Path(cwd)
+    root = find_git_root(base)
+    if root is not None:
+        return [root]
+    try:
+        return sorted(p for p in base.iterdir() if p.is_dir() and (p / ".git").exists())[:12]
+    except OSError:
+        return []
+
+
 def recently_modified_git_files(cwd: str, window_s: float = 6.0) -> list[str]:
     if not cwd:
         return []
-    root = find_git_root(Path(cwd))
-    if root is None:
-        return []
-    proc = subprocess.run(
-        ["git", "-C", str(root), "status", "--porcelain"],
-        text=True,
-        capture_output=True,
-        timeout=2,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return []
     now = time.time()
     recent: list[str] = []
-    for line in proc.stdout.splitlines():
-        if len(line) < 4:
+    for root in git_roots_under(cwd):
+        proc = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain"],
+            text=True,
+            capture_output=True,
+            timeout=2,
+            check=False,
+        )
+        if proc.returncode != 0:
             continue
-        rel = line[3:].strip().split(" -> ")[-1]
-        full = root / rel
-        try:
-            if full.is_file() and (now - full.stat().st_mtime) <= window_s:
-                recent.append(str(full))
-        except OSError:
-            continue
+        for line in proc.stdout.splitlines():
+            if len(line) < 4:
+                continue
+            rel = line[3:].strip().split(" -> ")[-1]
+            full = root / rel
+            try:
+                if full.is_file() and (now - full.stat().st_mtime) <= window_s:
+                    recent.append(str(full))
+            except OSError:
+                continue
     return recent[:5]
 
 
@@ -421,7 +435,7 @@ def run_post_edit_check(edited_paths: list[str], cwd: str) -> tuple[bool | None,
 
 
 def maybe_lsp_nudge(norm: dict, category: str, state: dict) -> str:
-    if not env_flag("AGENT_LOOP_LSP_NUDGE", True):
+    if not env_flag("AGENT_LOOP_LSP_NUDGE", False):
         return ""
     if category != "grep" or state.get("lsp_nudged"):
         return ""
@@ -531,7 +545,10 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
                     context_msgs.append(nudge)
 
         elif event == "PostToolUse" and not norm["tool_error"] and (
-            category == "edit" or (harness == "opencode" and norm["tool_name"].lower() == "execute")
+            category == "edit" or (
+                harness == "opencode" and norm["tool_name"].lower() == "execute"
+                and EDIT_INTENT_RE.search(json.dumps(norm["tool_args"]))
+            )
         ):
             targets = norm["paths"] if category == "edit" else recently_modified_git_files(norm["cwd"])
             post_edit_ok, post_edit_ms, lint_msg = run_post_edit_check(targets, norm["cwd"])
@@ -559,7 +576,7 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "harness": harness,
             "session": norm["session_id"][:32],
-            "repo": git_root.name if git_root else (cwd_path.name if cwd_path else ""),
+            "repo": (find_git_common_root(git_root) or git_root).name if git_root else (cwd_path.name if cwd_path else ""),
             "event": event,
             "tool": norm["tool_name"],
             "cat": category,

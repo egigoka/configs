@@ -63,6 +63,9 @@ ADVISORY_BOTS: tuple[str, ...] = ()
 # CI and deploy bots report through checks. Their PR comments are status reports.
 STATUS_BOTS = ("github-actions", "vercel", "netlify", "railway", "cloudflare")
 STATE_DIR = Path.home() / ".local" / "state" / "pr-wait"
+# Free OSS tiers cap reviews per hour. A capped or skipped review never lands on
+# the head, so waiting for it would stall `ready` forever. Report it and move on.
+BOT_SKIPPED = re.compile(r"review limit reached|rate limit(ed)? exceeded|review skipped|reviews? (are )?paused", re.IGNORECASE)
 # A state file older than this describes an old session. Start a fresh baseline
 # instead of replaying hours of comments as new events.
 STALE_STATE_SECONDS = 6 * 3600
@@ -83,9 +86,10 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       url state headRefOid baseRefName mergeStateStatus
+      commits(last: 1) { nodes { commit { committedDate } } }
       author { login }
       baseRef { target { oid } }
-      comments(last: 100) { nodes { id url body author { login __typename } } }
+      comments(last: 100) { nodes { id url body updatedAt author { login __typename } } }
       reviews(last: 100) {
         nodes { id url state body commit { oid } author { login __typename } }
       }
@@ -168,6 +172,17 @@ def verdict(body: str) -> str:
         if re.search(r"verdict|confidence score", line, re.IGNORECASE):
             return snippet(line.replace("*", ""), 80)
     return ""
+
+
+def skip_notice_for_head(summaries: list[Json], short: str, head_date: str) -> bool:
+    """A skip notice counts only for the current head: it must name the head or be
+    written after the head commit. Older notices (a draft skip, a limit hit on an
+    earlier push) must not skip the review of a new head."""
+    return any(
+        BOT_SKIPPED.search(plain(s["body"]))
+        and (short in s["body"] or (s.get("updatedAt") or "") >= head_date)
+        for s in summaries
+    )
 
 
 def digest(body: str) -> str:
@@ -355,6 +370,8 @@ class Watcher:
         checks = self.fetch_checks()
         head = pr["headRefOid"]
         short = head[:7]
+        head_commits = (pr.get("commits") or {}).get("nodes") or [{}]
+        head_date = ((head_commits[-1] or {}).get("commit") or {}).get("committedDate") or "9999"
         mine = {who(pr)[0], pr["viewer"]}
         comments = pr["comments"]["nodes"]
         reviews = pr["reviews"]["nodes"]
@@ -425,6 +442,8 @@ class Watcher:
                 done = all(c["bucket"] != "pending" for c in own_checks.values())
             else:
                 done = on_head or any(short in s["body"] for s in summaries)
+            skipped = not done and skip_notice_for_head(summaries, short, head_date)
+            done = done or skipped
             seen = bool(own_checks or summaries or own_reviews)
             if bot in ADVISORY_BOTS and own_checks:
                 desc = next(iter(own_checks.values()))
@@ -442,6 +461,8 @@ class Watcher:
                     f"failed: {', '.join(failed)}" if failed else "",
                 ]))
                 tag = " (advisory, not waited on)" if bot in ADVISORY_BOTS else ""
+                if skipped:
+                    tag = " (rate-limited or skipped, not waited on; verify manually)"
                 self.emit(key, f"{bot} finished on {short}{': ' + detail if detail else ''}{tag}")
             if bot in GATING_BOTS:
                 for s in summaries:

@@ -29,6 +29,7 @@ class AgentHookAndMetricsTests(unittest.TestCase):
             os.environ,
             AGENT_METRICS_DIR=str(self.metrics_dir),
             AGENT_HOOK_ITERM2="0",
+            AGENT_LOOP_LSP_NUDGE="1",
         )
 
     def run_hook(self, harness, event, payload, extra_env=None):
@@ -300,9 +301,101 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         resp = self.run_hook(
             "opencode",
             "PostToolUse",
-            {"sessionID": "oc-exec", "cwd": str(git_repo), "tool": "execute", "input": {}, "status": "completed"},
+            {"sessionID": "oc-exec", "cwd": str(git_repo), "tool": "execute", "input": {"code": "edit('app.py')"}, "status": "completed"},
         )
         self.assertIn("SyntaxError", resp.get("additionalContext", ""))
+
+    def git(self, repo, *args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+    def init_repo(self, repo):
+        repo.mkdir(parents=True)
+        self.git(repo, "init", "-q", "-b", "main")
+        self.git(repo, "config", "user.email", "t@t.local")
+        self.git(repo, "config", "user.name", "t")
+
+    def test_opencode_execute_in_multi_repo_root_runs_child_repo_post_edit(self):
+        workspace = self.dir / "suite"
+        child = workspace / "server"
+        self.init_repo(child)
+        (child / "app.py").write_text("x = 1\n")
+        self.git(child, "add", ".")
+        self.git(child, "commit", "--no-verify", "-q", "-m", "init")
+        check = workspace / ".agent/post-edit.sh"
+        check.parent.mkdir()
+        check.write_text("#!/bin/sh\npython3 -m py_compile \"$1\"\n")
+        check.chmod(0o755)
+        (child / "app.py").write_text("def broken(:\n")
+        payload = {"sessionID": "oc-suite", "cwd": str(workspace), "tool": "execute", "status": "completed"}
+        reads = self.run_hook("opencode", "PostToolUse", dict(payload, input={"code": "read('app.py')"}))
+        self.assertNotIn("additionalContext", reads)
+        edits = self.run_hook("opencode", "PostToolUse", dict(payload, input={"code": "write('app.py')"}))
+        self.assertIn("SyntaxError", edits.get("additionalContext", ""))
+
+    def test_lsp_nudge_is_off_by_default(self):
+        env = dict(self.env)
+        env.pop("AGENT_LOOP_LSP_NUDGE")
+        proc = subprocess.run(
+            ["python3", str(HOOK), "claude", "PreToolUse"],
+            input=json.dumps({"session_id": "s-off", "cwd": str(self.repo), "tool_name": "Grep", "tool_input": {}}),
+            env=env, text=True, capture_output=True, timeout=8, check=False,
+        )
+        self.assertEqual(json.loads(proc.stdout), {})
+
+    def test_diff_check_ignores_newer_base_commits_and_names_worktrees(self):
+        repo = self.dir / "apple"
+        self.init_repo(repo)
+        (repo / "a_test.py").write_text("def test_a():\n    assert True\n")
+        self.git(repo, "add", ".")
+        self.git(repo, "commit", "--no-verify", "-q", "-m", "init")
+        self.git(repo, "branch", "feature")
+        (repo / "a_test.py").write_text("def test_a():\n    assert True\n    assert 1 == 1\n")
+        self.git(repo, "commit", "--no-verify", "-qam", "base moves on")
+        worktree = self.dir / "apple-fix-thing"
+        self.git(repo, "worktree", "add", "-q", str(worktree), "feature")
+        (worktree / "b.py").write_text("y = 2\n")
+        self.git(worktree, "add", ".")
+        self.git(worktree, "commit", "--no-verify", "-q", "-m", "feature work")
+        proc = subprocess.run(
+            ["python3", str(METRICS), "diff-check", "--repo", str(worktree), "--base", "main", "--committed", "--json"],
+            env=self.env, text=True, capture_output=True, timeout=8, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertEqual(res["removed_test_assertions"], 0)
+        self.assertEqual((res["files"], res["total_loc"]), (1, 1))
+        self.assertEqual(res["repo"], "apple")
+        logged = subprocess.run(
+            ["python3", str(METRICS), "log-review", "--repo", str(worktree), "--reviewer", "gpt-6.3-astra",
+             "--cold-read", "match", "--raised", "1", "--fixed", "1"],
+            env=self.env, text=True, capture_output=True, timeout=8, check=False,
+        )
+        self.assertEqual(logged.returncode, 0, logged.stderr)
+        report = subprocess.run(
+            ["python3", str(METRICS), "report", "--repo", str(worktree), "--json"],
+            env=self.env, text=True, capture_output=True, timeout=8, check=False,
+        )
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertEqual(json.loads(report.stdout)["reviews"]["gpt-6.3-astra"]["runs"], 1)
+
+    def test_pr_wait_treats_coderabbit_rate_limit_as_not_waited_on(self):
+        import importlib.machinery
+        import importlib.util
+        path = ROOT / "opencode-macos/skills/babysit-pr/scripts/pr-wait"
+        loader = importlib.machinery.SourceFileLoader("pr_wait_under_test", str(path))
+        spec = importlib.util.spec_from_loader("pr_wait_under_test", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        limit = "> [!WARNING]\n> ## Review limit reached\n> You've used all free OSS reviews for now."
+        self.assertTrue(mod.BOT_SKIPPED.search(mod.plain(limit)))
+        self.assertFalse(mod.BOT_SKIPPED.search(mod.plain("Walkthrough: refactors the timer view.")))
+        stale = {"body": limit, "updatedAt": "2026-12-20T10:00:00Z"}
+        fresh = {"body": limit, "updatedAt": "2026-12-20T12:00:00Z"}
+        head_date = "2026-12-20T11:00:00Z"
+        self.assertFalse(mod.skip_notice_for_head([stale], "abc1234", head_date))
+        self.assertTrue(mod.skip_notice_for_head([stale, fresh], "abc1234", head_date))
+        self.assertTrue(mod.skip_notice_for_head([{"body": limit + " abc1234"}], "abc1234", "9999"))
+        self.assertFalse(mod.skip_notice_for_head([{"body": limit}], "abc1234", "9999"))
 
     def test_prune_audit_and_install_git_hook(self):
         skills = self.dir / "skills"

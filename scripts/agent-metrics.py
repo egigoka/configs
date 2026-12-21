@@ -14,9 +14,25 @@ from pathlib import Path
 
 FIXUP_SUBJECT_RE = re.compile(r"\b(fix|fixup|revert|hotfix|regression|oops)\b", re.IGNORECASE)
 TEST_FILE_RE = re.compile(r"(test|spec)", re.IGNORECASE)
-ASSERT_REMOVED_RE = re.compile(
-    r"^-(?!--).*(?:\b(?:assert|expect|require)\b|\b(?:t\.(?:Error|Fatal)\w*|XCTAssert\w*|self\.assert\w*)|#(?:expect|require)\b)"
+ASSERT_LINE_RE = re.compile(
+    r"(?:\b(?:assert|expect|require)\b|\b(?:t\.(?:Error|Fatal)\w*|XCTAssert\w*|self\.assert\w*)|#(?:expect|require)\b)"
 )
+
+
+def net_removed_assertions(diff_text: str) -> int:
+    """Assertions removed minus assertions added, per file, floored at zero.
+    Changing an expected value (version bumps) is -1/+1 and nets to zero."""
+    total = 0
+    removed = added = 0
+    for line in diff_text.splitlines() + ["diff --git end"]:
+        if line.startswith("diff --git "):
+            total += max(0, removed - added)
+            removed = added = 0
+        elif line.startswith("-") and not line.startswith("---") and ASSERT_LINE_RE.search(line):
+            removed += 1
+        elif line.startswith("+") and not line.startswith("+++") and ASSERT_LINE_RE.search(line):
+            added += 1
+    return total
 
 
 def state_root() -> Path:
@@ -180,7 +196,7 @@ def summarize_git(repo: Path, days: int, now: int) -> dict:
 
     locs = [c["added"] + c["deleted"] for c in commits if c["ts"] > now - period]
     return {
-        "repo": repo.name,
+        "repo": repo_display_name(repo),
         "commits": len(locs),
         "median_loc": round(statistics.median(locs), 1) if locs else 0.0,
         "p90_loc": sorted(locs)[int(0.9 * (len(locs) - 1))] if locs else 0,
@@ -190,11 +206,34 @@ def summarize_git(repo: Path, days: int, now: int) -> dict:
     }
 
 
+def repo_display_name(path: Path) -> str:
+    """Main repo name, so linked worktrees (apple-fix-*) report as their repo (apple)."""
+    proc = subprocess.run(
+        ["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        text=True, capture_output=True, check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        common = Path(proc.stdout.strip())
+        return (common.parent if common.name == ".git" else common).name
+    return path.name
+
+
+def resolve_diff_base(repo: Path, base: str) -> str:
+    """Fork point of HEAD and base. Diffing against base itself counts newer
+    base-side commits as removed lines (false TEST_ASSERT_REMOVED on diverged branches)."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", "HEAD", base],
+        text=True, capture_output=True, check=False,
+    )
+    return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else base
+
+
 def cmd_diff_check(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
-    base = args.base
+    base = resolve_diff_base(repo, args.base)
+    target = ["HEAD"] if args.committed else []
     stat = subprocess.run(
-        ["git", "-C", str(repo), "diff", "--numstat", base],
+        ["git", "-C", str(repo), "diff", "--numstat", base, *target],
         text=True,
         capture_output=True,
         check=False,
@@ -226,21 +265,19 @@ def cmd_diff_check(args: argparse.Namespace) -> int:
     removed_asserts = 0
     if touched_tests:
         diff = subprocess.run(
-            ["git", "-C", str(repo), "diff", "-U0", base, "--", *touched_tests],
+            ["git", "-C", str(repo), "diff", "-U0", base, *target, "--", *touched_tests],
             text=True,
             capture_output=True,
             check=False,
         )
-        for line in diff.stdout.splitlines():
-            if ASSERT_REMOVED_RE.search(line):
-                removed_asserts += 1
+        removed_asserts = net_removed_assertions(diff.stdout)
         if removed_asserts > 0:
             warnings.append(
-                f"TEST_ASSERT_REMOVED: {removed_asserts} assertion line(s) removed/modified in {len(touched_tests)} test file(s) — verify no regression test was weakened"
+                f"TEST_ASSERT_REMOVED: net {removed_asserts} assertion line(s) removed in {len(touched_tests)} test file(s) — verify no regression test was weakened"
             )
 
     result = {
-        "repo": repo.name,
+        "repo": repo_display_name(repo),
         "base": base,
         "files": files,
         "added": added,
@@ -386,7 +423,7 @@ def cmd_log_review(args: argparse.Namespace) -> int:
         print("Expected 0 <= fixed <= raised", file=sys.stderr)
         return 2
     return append_benchmark({
-        "kind": "review", "repo": Path(args.repo).expanduser().resolve().name,
+        "kind": "review", "repo": repo_display_name(Path(args.repo).expanduser().resolve()),
         "reviewer": args.reviewer, "cold_read": args.cold_read,
         "blockers_raised": args.raised, "blockers_actionable": args.fixed,
         "exp": os.environ.get("AGENT_EXPERIMENT_TAG"),
@@ -431,7 +468,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     now = datetime.datetime.now(datetime.timezone.utc)
     cutoff = now - datetime.timedelta(days=args.days)
     repo = Path(args.repo).expanduser().resolve() if args.repo else None
-    name = args.repo_name or (repo.name if repo else None)
+    name = args.repo_name or (repo_display_name(repo) if repo else None)
 
     def selected(path: Path) -> list[dict]:
         return [
@@ -523,6 +560,7 @@ def main() -> int:
     p_diff.add_argument("--max-loc", type=int, default=500)
     p_diff.add_argument("--strict", action="store_true")
     p_diff.add_argument("--json", action="store_true")
+    p_diff.add_argument("--committed", action="store_true", help="Compare commits only (HEAD), ignoring the working tree")
     p_diff.set_defaults(func=cmd_diff_check)
 
     p_bench = sub.add_parser("log-bench", help="Append a pipeline benchmark row")

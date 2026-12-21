@@ -42,7 +42,7 @@ def main() -> int:
             return 0
 
     proc = subprocess.run(
-        ["python3", str(METRICS_CLI), "diff-check", "--repo", str(repo), "--base", base, "--max-loc", str(max_loc), "--json"],
+        ["python3", str(METRICS_CLI), "diff-check", "--repo", str(repo), "--base", base, "--max-loc", str(max_loc), "--committed", "--json"],
         capture_output=True,
         text=True,
         check=False,
