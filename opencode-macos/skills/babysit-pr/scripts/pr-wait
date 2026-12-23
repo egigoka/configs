@@ -71,7 +71,7 @@ BOT_SKIPPED = re.compile(r"review limit reached|rate limit(ed)? exceeded|review 
 # CodeRabbit skips the automatic review of public repos with fewer than 10 stars.
 # Its check then ends as SKIPPED until someone asks. Only its limit is a dead end.
 CODERABBIT_LIMIT = re.compile(r"review limit reached|rate limit(ed)? exceeded", re.IGNORECASE)
-CODERABBIT_REQUEST = re.compile(r"@coderabbitai\s+(full\s+)?review\b", re.IGNORECASE)
+CODERABBIT_REQUEST = re.compile(r"^\s*@coderabbitai\s+(full\s+)?review\b", re.IGNORECASE | re.MULTILINE)
 # A state file older than this describes an old session. Start a fresh baseline
 # instead of replaying hours of comments as new events.
 STALE_STATE_SECONDS = 6 * 3600
@@ -180,28 +180,32 @@ def verdict(body: str) -> str:
     return ""
 
 
-def skip_notice_for_head(
-    summaries: list[Json], short: str, head_date: str, pattern: re.Pattern[str] = BOT_SKIPPED
-) -> list[Json]:
+def skip_notice_for_head(summaries: list[Json], short: str, head_date: str) -> bool:
     """A skip notice counts only for the current head: it must name the head or be
     written after the head commit. Older notices (a draft skip, a limit hit on an
     earlier push) must not skip the review of a new head."""
-    return [
-        s for s in summaries
-        if pattern.search(plain(s["body"])) and (short in s["body"] or (s.get("updatedAt") or "") >= head_date)
-    ]
+    return any(
+        BOT_SKIPPED.search(plain(s["body"]))
+        and (short in s["body"] or (s.get("updatedAt") or "") >= head_date)
+        for s in summaries
+    )
 
 
-def coderabbit_skip(checks: list[Json], comments: list[Json], short: str, head_date: str) -> str:
-    """Why CodeRabbit's check on the head is SKIPPED: `requested` (a review request
-    has no answer yet), `limited` (the review limit is used up), or `unrequested`."""
+def coderabbit_gap(checks: list[Json], comments: list[Json]) -> str:
+    """Why CodeRabbit's check on the head holds no review: `limited` (the review
+    limit is used up), `running`, `requested` (a request has no answer yet), or
+    `unrequested`. CodeRabbit edits one notice for the whole PR, after the check
+    starts, so a limit notice older than the check belongs to an earlier head."""
     own = [c for c in comments if bot_name(who(c)[0]) == "coderabbit"]
-    limits = skip_notice_for_head(own, short, head_date, CODERABBIT_LIMIT)
-    answered = max([c.get("completedAt") or "" for c in checks] + [c.get("updatedAt") or "" for c in limits])
-    asked = (c["createdAt"] for c in comments if c not in own and CODERABBIT_REQUEST.search(c["body"]))
-    if any(at > answered for at in asked):
-        return "requested"
-    return "limited" if limits else "unrequested"
+    started = max(c.get("startedAt") or "" for c in checks)
+    limits = [c["updatedAt"] for c in own if CODERABBIT_LIMIT.search(plain(c["body"])) and c["updatedAt"] >= started]
+    answered = max([started, *limits])
+    asked = any(c["createdAt"] > answered and CODERABBIT_REQUEST.search(c["body"]) for c in comments if c not in own)
+    if limits and not asked:
+        return "limited"
+    if any(c["bucket"] == "pending" for c in checks):
+        return "running"
+    return "requested" if asked else "unrequested"
 
 
 def digest(body: str) -> str:
@@ -341,7 +345,7 @@ class Watcher:
     def fetch_checks(self) -> dict[str, Json]:
         # gh pr checks exits 8 while checks are pending and 1 when one failed.
         # Those are states, not errors: read the JSON and ignore the exit code.
-        proc = gh(["pr", "checks", str(self.pr), "-R", self.repo, "--json", "name,bucket,link,description,completedAt"], allow=(0, 1, 8))
+        proc = gh(["pr", "checks", str(self.pr), "-R", self.repo, "--json", "name,bucket,link,description,startedAt"], allow=(0, 1, 8))
         if not proc.stdout.strip():
             if "no checks reported" in proc.stderr:
                 return {}
@@ -452,7 +456,7 @@ class Watcher:
         # summary names the head.
         bot_status: dict[str, str] = {}
         reviewed: list[str] = []
-        request_line = ""
+        gap = request_line = ""
         for bot in GATING_BOTS + ADVISORY_BOTS:
             own_checks = {name: c for name, c in checks.items() if bot_name(name) == bot}
             summaries = [c for c in comments if bot_name(who(c)[0]) == bot]
@@ -462,15 +466,16 @@ class Watcher:
                 done = all(c["bucket"] != "pending" for c in own_checks.values())
             else:
                 done = on_head or any(short in s["body"] for s in summaries)
-            if bot == "coderabbit" and own_checks and all(c["bucket"] == "skipping" for c in own_checks.values()):
-                skip = coderabbit_skip(list(own_checks.values()), comments, short, head_date)
-                done = skipped = skip == "limited"
-                if skip == "unrequested":
+            no_review = not done or all(c["bucket"] == "skipping" for c in own_checks.values())
+            if bot == "coderabbit" and own_checks and no_review:
+                gap = coderabbit_gap(list(own_checks.values()), comments)
+                done = skipped = gap == "limited"
+                if gap == "unrequested":
                     notice = f" ({snippet(summaries[-1]['body'])})" if summaries else ""
                     request_line = f"coderabbit did not review {short}{notice}: comment `@coderabbitai review` on the PR"
                     self.emit(f"request:{head}", request_line)
             else:
-                skipped = not done and bool(skip_notice_for_head(summaries, short, head_date))
+                skipped = not done and skip_notice_for_head(summaries, short, head_date)
             done = done or skipped
             seen = bool(own_checks or summaries or own_reviews)
             if bot in ADVISORY_BOTS and own_checks:
@@ -553,10 +558,11 @@ class Watcher:
                 self.reported.add(checks_key)
                 self.finish(0, [f"green on {short}: {summary}{self.behind(base, base_oid, head)}"])
             # A review that nobody requested never arrives. Ask while CI still runs.
-            if request_line and stable and not reviewed and self.until == "ready":
+            if request_line and stable and self.until == "ready":
                 self.finish(1, [request_line])
             # ready waits for a gating review bot (Greptile, Macroscope, or CodeRabbit).
-            if green and reviewed:
+            # Another bot's review does not replace a missing CodeRabbit review.
+            if green and reviewed and gap in ("", "limited"):
                 if unresolved:
                     self.finish(1, [f"blocked by {len(unresolved)} unresolved threads on {short}: {' '.join(unresolved)}"])
                 if merge_state == "BEHIND":

@@ -1,17 +1,32 @@
 #!/usr/bin/env python3
 
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 HOOK = ROOT / "scripts/agent-hook.py"
 METRICS = ROOT / "scripts/agent-metrics.py"
+PR_WAIT = ROOT / "opencode-macos/skills/babysit-pr/scripts/pr-wait"
 OPENCODE_PLUGIN = ROOT / "opencode-macos/plugins/agent-loop/server.js"
+
+
+def load_script(path):
+    name = path.stem.replace("-", "_") + "_under_test"
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
 
 
 class AgentHookAndMetricsTests(unittest.TestCase):
@@ -63,11 +78,19 @@ class AgentHookAndMetricsTests(unittest.TestCase):
                 self.assertEqual(second, {})
 
     def metrics(self, *args, expected=0):
-        proc = subprocess.run(
-            ["python3", str(METRICS), *args], env=self.env, text=True, capture_output=True, timeout=8
-        )
-        self.assertEqual(proc.returncode, expected, proc.stderr)
-        return proc.stdout
+        """Run agent-metrics in this process. A new interpreter per call is slow."""
+        with (
+            mock.patch.dict(os.environ, self.env),
+            mock.patch.object(sys, "argv", [str(METRICS), *args]),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            try:
+                code = load_script(METRICS).main()
+            except SystemExit as error:
+                code = error.code
+        self.assertEqual(code, expected, err.getvalue())
+        return out.getvalue()
 
     def test_weekly_report_scopes_events_and_benchmarks(self):
         self.metrics_dir.mkdir()
@@ -127,6 +150,9 @@ class AgentHookAndMetricsTests(unittest.TestCase):
         commit(50)
         stats = json.loads(self.metrics("report", "--repo", str(local), "--json"))["git"]
         self.assertEqual((stats["ref"], stats["commits"], stats["p90_loc"], stats["warning"]), ("upstream/main", 2, 50, ""))
+        self.git(local, "remote", "set-head", "upstream", "--delete")
+        self.assertIn("WARNING: no remote default branch found", self.metrics("report", "--repo", str(local)))
+        self.git(local, "remote", "set-head", "upstream", "main")
         remote.rename(self.dir / "gone")
         self.assertIn("WARNING: fetch of upstream/main failed", self.metrics("report", "--repo", str(local)))
 
@@ -489,13 +515,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertEqual(json.loads(report.stdout)["reviews"]["gpt-6.3-astra"]["runs"], 1)
 
     def test_pr_wait_treats_coderabbit_rate_limit_as_not_waited_on(self):
-        import importlib.machinery
-        import importlib.util
-        path = ROOT / "opencode-macos/skills/babysit-pr/scripts/pr-wait"
-        loader = importlib.machinery.SourceFileLoader("pr_wait_under_test", str(path))
-        spec = importlib.util.spec_from_loader("pr_wait_under_test", loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
+        mod = load_script(PR_WAIT)
         limit = "> [!WARNING]\n> ## Review limit reached\n> You've used all free OSS reviews for now."
         self.assertTrue(mod.BOT_SKIPPED.search(mod.plain(limit)))
         self.assertFalse(mod.BOT_SKIPPED.search(mod.plain("Walkthrough: refactors the timer view.")))
@@ -507,16 +527,52 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertTrue(mod.skip_notice_for_head([{"body": limit + " abc1234"}], "abc1234", "9999"))
         self.assertFalse(mod.skip_notice_for_head([{"body": limit}], "abc1234", "9999"))
 
-        # A check skipped for too few stars is not a review: someone must request one.
+    def test_pr_wait_needs_a_coderabbit_review_or_its_limit(self):
+        mod = load_script(PR_WAIT)
+        mod.STATE_DIR = self.dir
+
         def comment(login, body, at):
-            return {"author": {"login": login}, "body": body, "createdAt": at, "updatedAt": at}
-        checks = [{"completedAt": "2026-12-20T11:01:00Z"}]
-        few_stars = comment("coderabbitai", "Review skipped: fewer than 10 stars. Use `@coderabbitai review`.", "2026-12-20T11:01:00Z")
-        early, late = (comment("dev", "@coderabbitai review", f"2026-12-20T{at}:00Z") for at in ("10:30", "11:30"))
-        limited = comment("coderabbitai", limit, "2026-12-20T11:31:00Z")
-        for comments, expected in (([few_stars], "unrequested"), ([few_stars, early], "unrequested"),
-                                   ([few_stars, late], "requested"), ([few_stars, late, limited], "limited")):
-            self.assertEqual(mod.coderabbit_skip(checks, comments, "abc1234", head_date), expected)
+            at = f"2026-12-20T{at}:00Z"
+            return {"id": f"{login}{at}", "url": "u", "author": {"login": login}, "body": body, "createdAt": at, "updatedAt": at}
+
+        def check(name, bucket):
+            return {"name": name, "bucket": bucket, "link": "", "description": "", "startedAt": "2026-12-20T11:01:00Z"}
+
+        few_stars = comment("coderabbitai", "Review skipped: fewer than 10 stars.", "11:01")
+        early, late = (comment("dev", "@coderabbitai review", at) for at in ("10:30", "11:30"))
+        quoted = comment("dev", "Do not post `@coderabbitai review` yet.", "11:30")
+        # The head commit is older than both notices, but the check started between them.
+        old_limit, limit = (comment("coderabbitai", "## Review limit reached", at) for at in ("10:59", "11:31"))
+        cases = (
+            ("nobody asked", "skipping", [few_stars], 1),
+            ("asked on an earlier head", "skipping", [few_stars, early], 1),
+            ("only quoted the command", "skipping", [few_stars, quoted], 1),
+            ("limit from an earlier head", "skipping", [old_limit], 1),
+            ("asked, no answer yet", "skipping", [few_stars, late], None),
+            ("review runs", "pending", [few_stars, late], None),
+            ("limit reached", "skipping", [late, limit], 0),
+            ("reviewed", "pass", [late], 0),
+        )
+        for name, bucket, comments, expected in cases:
+            with self.subTest(name):
+                watcher = mod.Watcher("o/r", 1, "ready", 5)
+                watcher.required, watcher.behind = set(), lambda *_: ""
+                # Greptile passed in every case. It does not replace CodeRabbit.
+                checks = {c["name"]: c for c in (check("ci", "pass"), check("Greptile Review", "pass"), check("CodeRabbit", bucket))}
+                watcher.fetch_checks = lambda: checks
+                watcher.fetch_pr = lambda: {
+                    "url": "u", "state": "OPEN", "headRefOid": "abc1234f", "baseRefName": "main", "mergeStateStatus": "CLEAN",
+                    "commits": {"nodes": [{"commit": {"committedDate": "2026-12-20T10:00:00Z"}}]}, "author": {"login": "dev"}, "viewer": "dev",
+                    "comments": {"nodes": comments}, "reviews": {"nodes": []}, "reviewThreads": {"nodes": []},
+                }
+                code = None
+                with contextlib.redirect_stdout(io.StringIO()):
+                    try:
+                        watcher.poll()
+                        watcher.poll()
+                    except SystemExit as stop:
+                        code = stop.code
+                self.assertEqual(code, expected)
 
     def test_prune_audit_and_install_git_hook(self):
         skills = self.dir / "skills"

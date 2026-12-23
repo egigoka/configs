@@ -153,15 +153,15 @@ def summarize_events(rows: list[dict]) -> dict:
 
 
 def fetch_default_branch(repo: Path) -> tuple[str, str]:
-    """Fetch the remote default branch and return its ref, plus a warning if the fetch
-    failed. Local checkouts lag behind merged PRs. Repos without a remote use HEAD."""
+    """Fetch the remote default branch and return its ref, plus a warning if that did
+    not work. Local checkouts lag behind merged PRs. Repos without a remote use HEAD."""
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", "-C", str(repo), *args], text=True, capture_output=True, check=False,
                               timeout=60, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
 
     refs = git("for-each-ref", "--format=%(symref:lstrip=2)", "refs/remotes/*/HEAD").stdout.split()
     if not refs:
-        return "HEAD", ""
+        return "HEAD", "no remote default branch found, read local HEAD. Run `git remote set-head <remote> --auto`" if git("remote").stdout.strip() else ""
     ref = next((r for r in refs if r.startswith("origin/")), refs[0])
     try:
         proc = git("fetch", "--quiet", *ref.split("/", 1))
