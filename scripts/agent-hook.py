@@ -73,7 +73,8 @@ DELEGATE_TOOLS = {"delegate_task", "invoke_subagent", "agent", "task", "subagent
 
 CODE_EXTENSIONS = {
     ".swift", ".go", ".rs", ".py", ".pyi", ".ts", ".tsx", ".mts", ".cts",
-    ".js", ".jsx", ".mjs", ".cjs", ".kt", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".m", ".mm",
+    ".js", ".jsx", ".mjs", ".cjs", ".kt", ".kts", ".c", ".cc", ".cpp", ".cxx",
+    ".h", ".hh", ".hpp", ".m", ".mm", ".sh", ".bash", ".zsh", ".fish", ".lua", ".nix",
 }
 
 NON_CODE_EXTENSIONS = {
@@ -89,6 +90,11 @@ LSP_LANGUAGES = (
     ("rust", ("Cargo.toml",), (".rs",), "rust-analyzer", "rust-analyzer-lsp@claude-plugins-official"),
     ("python", ("pyproject.toml", "setup.py", "requirements.txt"), (".py", ".pyi"), "pyright-langserver", "pyright-lsp@claude-plugins-official"),
     ("typescript", ("tsconfig.json", "package.json"), (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"), "typescript-language-server", "typescript-lsp@claude-plugins-official"),
+    ("kotlin", ("build.gradle.kts", "settings.gradle.kts", "build.gradle"), (".kt", ".kts"), "kotlin-lsp", "kotlin-lsp@claude-plugins-official"),
+    ("lua", (".luarc.json", "init.lua"), (".lua",), "lua-language-server", "lua-lsp@claude-plugins-official"),
+    ("shell", ("setup.sh",), (".sh", ".bash", ".zsh"), "bash-language-server", ""),
+    ("fish", ("config.fish",), (".fish",), "fish-lsp", ""),
+    ("nix", ("flake.nix", "default.nix", "shell.nix"), (".nix",), "nil", ""),
 )
 
 SHELL_GREP_RE = re.compile(r"(^|[;&|]\s*)(rg|grep|git\s+grep)\b")
@@ -222,6 +228,8 @@ TYPE_TO_EXT = {
     "swift": ".swift", "c": ".c", "cpp": ".cpp", "objc": ".m",
     "go": ".go", "rust": ".rs", "py": ".py", "python": ".py",
     "ts": ".ts", "js": ".js", "typescript": ".ts", "javascript": ".js",
+    "kt": ".kt", "kotlin": ".kt", "lua": ".lua",
+    "sh": ".sh", "bash": ".sh", "zsh": ".zsh", "fish": ".fish", "nix": ".nix",
 }
 
 
@@ -367,7 +375,7 @@ def extract_grep_details(tool_name: str, tool_args: dict, norm_paths: list[str])
 
 
 def extract_symbol_from_grep(pattern: str, search_paths: list[str], glob_hint: str = "", type_hint: str = "") -> str:
-    if not pattern or type_hint.lower() in {"md", "markdown", "json", "toml", "yaml", "yml", "txt", "log", "sh"}:
+    if not pattern or type_hint.lower() in {"md", "markdown", "json", "toml", "yaml", "yml", "txt", "log"}:
         return ""
     glob_exts = set(re.findall(r"\.[a-z0-9]+", glob_hint.lower()))
     if glob_exts and glob_exts.issubset(NON_CODE_EXTENSIONS):

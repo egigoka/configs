@@ -29,6 +29,7 @@ task() {{ [ "${{TEST_FAIL:-}}" != "$1" ]; }}
 prepare_opencode_tools() {{ task prepare; }}
 install_opencode_tools() {{ task packages; }}
 install_cua_driver() {{ task cua; }}
+install_lsp_servers() {{ task lsps; }}
 install_opencode_builds() {{ task builds; }}
 install_usage() {{ task usage; }}
 configure_graphify_agent() {{ task graphify; }}
@@ -64,7 +65,7 @@ task() {
 ''', script='''
 install_agent_tools || exit
 [ "$SETUP_AGENT_SKILLS_READY" = 1 ] || exit 18
-for name in packages cua builds usage graphify swiftui caveman unslop selected apple; do
+for name in packages cua lsps builds usage graphify swiftui caveman unslop selected apple; do
   [ -f "$HOME/$name.done" ] || exit 19
 done
 # Later configuration must not repeat live skill checks from this run.
@@ -101,7 +102,7 @@ install_usage() {
         self.assertEqual((self.directory / "usage.calls").read_text().splitlines(), ["usage"])
 
     def test_required_failures_keep_config_barrier_closed(self):
-        for name in ("prepare", "packages", "cua", "builds", "usage", "graphify", "swiftui", "caveman", "unslop", "selected", "apple"):
+        for name in ("prepare", "packages", "cua", "lsps", "builds", "usage", "graphify", "swiftui", "caveman", "unslop", "selected", "apple"):
             with self.subTest(name=name):
                 self.environment["TEST_FAIL"] = name
                 result = self.run_setup(script='''

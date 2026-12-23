@@ -28,9 +28,14 @@ install_agent_vendor_updates() {
   install_usage
 }
 
+install_lsp_servers() {
+  bash "$CONFIGS_DIR/install_scripts/install_lsp_servers.sh" "$CONFIGS_DIR"
+}
+
 install_agent_packages() {
   install_opencode_tools || return
-  install_cua_driver
+  install_cua_driver || return
+  install_lsp_servers
 }
 
 install_agent_builds() (

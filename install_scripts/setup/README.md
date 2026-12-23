@@ -16,7 +16,7 @@
 10. `setup_desktop_configs`
 11. Replace the setup process with Fish
 
-`install_agent_tools` overlaps three independent workers with foreground OpenCode and CUA driver installation. One worker updates local plugin builds. Another updates Graphify, SwiftUI, and Caveman. The third refreshes Unslop, selected agent skills, and Apple skills, then installs Usage. Global npm and system package installs remain sequential. Usage installs once per run.
+`install_agent_tools` overlaps three independent workers with foreground OpenCode, CUA driver, and language-server (`install_lsp_servers.sh`) installation. One worker updates local plugin builds. Another updates Graphify, SwiftUI, and Caveman. The third refreshes Unslop, selected agent skills, and Apple skills, then installs Usage. Global npm and system package installs remain sequential. Usage installs once per run.
 
 OpenCode skips reinstallation when its installed version matches the latest release and `opencode run --help` succeeds. Failed version lookups or CLI checks fall back to the installer.
 
