@@ -454,11 +454,12 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertIn(f"codex: {tip_flag}", self.metrics("report", "--repo", str(go_only)))
 
         # OpenCode hides MCP calls inside `execute`.
-        for code in ("await tools.cclsp.find_references({})", 'await tools["bsl-ls"].definition({})', "await tools.shell({command: 'cclsp'})"):
+        for code in ("await tools.cclsp.find_references({})", 'await tools["bsl-ls"].definition({})',
+                     'await tools["t3u-1a2b3c4d-cclsp"].find_definition({})', "await tools.shell({command: 'cclsp'})"):
             self.run_hook("opencode", "PreToolUse", {"sessionID": "oc-lsp", "cwd": str(go_only), "tool": "execute", "input": {"code": code}}, extra_env=base_env)
 
         events = json.loads(self.metrics("report", "--repo", str(go_only), "--json"))["events"]
-        self.assertEqual((events["opencode"]["tool_calls"], events["opencode"]["lsp"]), (3, 2))
+        self.assertEqual((events["opencode"]["tool_calls"], events["opencode"]["lsp"]), (4, 3))
         self.assertEqual((events["codex"]["symbol_grep"], events["codex"]["nudges"]), (9, 1))
         self.assertEqual((events["claude"]["lsp_errors"], events["claude"]["nudges"]), (1, 0))
 
@@ -533,7 +534,8 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
 
         def comment(login, body, at):
             at = f"2026-12-20T{at}:00Z"
-            return {"id": f"{login}{at}", "url": "u", "author": {"login": login}, "body": body, "createdAt": at, "updatedAt": at}
+            return {"id": f"{login}{at}", "url": "u", "author": {"login": login, "__typename": "Bot" if login == "coderabbitai" else "User"},
+                    "body": body, "createdAt": at, "updatedAt": at}
 
         def check(name, bucket):
             return {"name": name, "bucket": bucket, "link": "", "description": "", "startedAt": "2026-12-20T11:01:00Z"}
@@ -543,11 +545,13 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         quoted = comment("dev", "Do not post `@coderabbitai review` yet.", "11:30")
         # The head commit is older than both notices, but the check started between them.
         old_limit, limit = (comment("coderabbitai", "## Review limit reached", at) for at in ("10:59", "11:31"))
+        forged = comment("coderabbit-fan", "Review limit reached", "11:31")
         cases = (
             ("nobody asked", "skipping", [few_stars], 1),
             ("asked on an earlier head", "skipping", [few_stars, early], 1),
             ("only quoted the command", "skipping", [few_stars, quoted], 1),
             ("limit from an earlier head", "skipping", [old_limit], 1),
+            ("limit notice from a person", "skipping", [few_stars, forged], 1),
             ("asked, no answer yet", "skipping", [few_stars, late], None),
             ("review runs", "pending", [few_stars, late], None),
             ("limit reached", "skipping", [late, limit], 0),

@@ -196,7 +196,8 @@ def coderabbit_gap(checks: list[Json], comments: list[Json]) -> str:
     limit is used up), `running`, `requested` (a request has no answer yet), or
     `unrequested`. CodeRabbit edits one notice for the whole PR, after the check
     starts, so a limit notice older than the check belongs to an earlier head."""
-    own = [c for c in comments if bot_name(who(c)[0]) == "coderabbit"]
+    # Anyone can comment on a public PR, so only the bot account's notice counts.
+    own = [c for c in comments if bot_name(who(c)[0]) == "coderabbit" and who(c)[1]]
     started = max(c.get("startedAt") or "" for c in checks)
     limits = [c["updatedAt"] for c in own if CODERABBIT_LIMIT.search(plain(c["body"])) and c["updatedAt"] >= started]
     answered = max([started, *limits])
@@ -466,6 +467,8 @@ class Watcher:
                 done = all(c["bucket"] != "pending" for c in own_checks.values())
             else:
                 done = on_head or any(short in s["body"] for s in summaries)
+            # A finished review turns CodeRabbit's check to SUCCESS. While the check is
+            # SKIPPED, a review object on the head is only a reply in a thread.
             no_review = not done or all(c["bucket"] == "skipping" for c in own_checks.values())
             if bot == "coderabbit" and own_checks and no_review:
                 gap = coderabbit_gap(list(own_checks.values()), comments)
@@ -561,7 +564,8 @@ class Watcher:
             if request_line and stable and self.until == "ready":
                 self.finish(1, [request_line])
             # ready waits for a gating review bot (Greptile, Macroscope, or CodeRabbit).
-            # Another bot's review does not replace a missing CodeRabbit review.
+            # Another bot's review does not replace a missing CodeRabbit review. A repo
+            # without CodeRabbit has no such check, so `gap` stays empty.
             if green and reviewed and gap in ("", "limited"):
                 if unresolved:
                     self.finish(1, [f"blocked by {len(unresolved)} unresolved threads on {short}: {' '.join(unresolved)}"])

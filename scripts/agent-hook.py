@@ -68,8 +68,9 @@ LSP_TOOL_HINTS = (
     "analyze_file", "global_member", "type_info", "type_at_position",
 )
 
-# OpenCode runs MCP tools inside `execute` code: tools.cclsp.find_references(...)
-EXECUTE_LSP_RE = re.compile(r"""\btools\s*(?:\.\s*|\[\s*["'])(?:lsp|cclsp|bsl[-_]ls)\b""", re.IGNORECASE)
+# OpenCode runs MCP tools inside `execute` code: tools.cclsp.find_references(...).
+# T3 Code prefixes the server name: tools["t3u-1a2b3c4d-cclsp"].find_references(...)
+EXECUTE_LSP_RE = re.compile(r"""\btools\s*(?:\.\s*|\[\s*["'])(?:t3u-\w+-)?(?:lsp|cclsp|bsl[-_]ls)\b""", re.IGNORECASE)
 
 SHELL_TOOLS = {"bash", "run_command", "shell", "exec_command", "terminal"}
 
