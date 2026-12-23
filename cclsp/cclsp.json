@@ -1,0 +1,34 @@
+{
+  "servers": [
+    {
+      "extensions": ["swift"],
+      "command": ["sourcekit-lsp"],
+      "rootDir": "."
+    },
+    {
+      "extensions": ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "m", "mm"],
+      "command": ["clangd"],
+      "rootDir": "."
+    },
+    {
+      "extensions": ["go"],
+      "command": ["gopls"],
+      "rootDir": "."
+    },
+    {
+      "extensions": ["rs"],
+      "command": ["rust-analyzer"],
+      "rootDir": "."
+    },
+    {
+      "extensions": ["py", "pyi"],
+      "command": ["pyright-langserver", "--stdio"],
+      "rootDir": "."
+    },
+    {
+      "extensions": ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
+      "command": ["typescript-language-server", "--stdio"],
+      "rootDir": "."
+    }
+  ]
+}

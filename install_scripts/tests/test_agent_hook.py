@@ -242,8 +242,8 @@ try {{
 }} catch (e) {{
   denied = String(e.message).includes('secret-file');
 }}
-await hooks['execute.before']({{ id: 'c2', sessionID: 'oc-1', tool: 'grep', input: {{ pattern: 'foo' }} }});
-const evGrep = {{ id: 'c2', sessionID: 'oc-1', tool: 'grep', input: {{ pattern: 'foo' }}, status: 'completed', result: {{ content: 'match' }} }};
+await hooks['execute.before']({{ id: 'c2', sessionID: 'oc-1', tool: 'grep', input: {{ pattern: 'FooBar' }} }});
+const evGrep = {{ id: 'c2', sessionID: 'oc-1', tool: 'grep', input: {{ pattern: 'FooBar' }}, status: 'completed', result: {{ content: 'match' }} }};
 await hooks['execute.after'](evGrep);
 const evEdit = {{ id: 'c3', sessionID: 'oc-1', tool: 'edit', input: {{ filePath: {json.dumps(str(target))} }}, status: 'completed', result: {{ content: 'ok' }} }};
 await hooks['execute.after'](evEdit);
@@ -332,15 +332,67 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         edits = self.run_hook("opencode", "PostToolUse", dict(payload, input={"code": "write('app.py')"}))
         self.assertIn("SyntaxError", edits.get("additionalContext", ""))
 
-    def test_lsp_nudge_is_off_by_default(self):
+    def test_lsp_nudge_defaults_on_for_symbol_greps_only_and_can_disable(self):
         env = dict(self.env)
         env.pop("AGENT_LOOP_LSP_NUDGE")
-        proc = subprocess.run(
+        text_resp = self.run_hook("claude", "PreToolUse", {"session_id": "s-def", "cwd": str(self.repo), "tool_name": "Grep", "tool_input": {"pattern": "timeout"}}, extra_env={"AGENT_LOOP_LSP_NUDGE": ""})
+        self.assertEqual(text_resp, {})
+        sym_resp = subprocess.run(
             ["python3", str(HOOK), "claude", "PreToolUse"],
-            input=json.dumps({"session_id": "s-off", "cwd": str(self.repo), "tool_name": "Grep", "tool_input": {}}),
+            input=json.dumps({"session_id": "s-def", "cwd": str(self.repo), "tool_name": "Grep", "tool_input": {"pattern": "SessionStore"}}),
             env=env, text=True, capture_output=True, timeout=8, check=False,
         )
-        self.assertEqual(json.loads(proc.stdout), {})
+        parsed = json.loads(sym_resp.stdout)
+        self.assertIn("SessionStore", parsed.get("hookSpecificOutput", {}).get("additionalContext", ""))
+        self.assertNotIn("permissionDecision", parsed.get("hookSpecificOutput", {}))
+        off_resp = self.run_hook("claude", "PreToolUse", {"session_id": "s-off", "cwd": str(self.repo), "tool_name": "Grep", "tool_input": {"pattern": "SessionStore"}}, extra_env={"AGENT_LOOP_LSP_NUDGE": "0"})
+        self.assertEqual(off_resp, {})
+
+    def test_lsp_nudge_capability_gates_harnesses_and_tracks_metrics(self):
+        import concurrent.futures
+        fake_home, fake_bin, go_only = self.dir / "fake-home", self.dir / "fake-bin", self.dir / "go-only"
+        fake_bin.mkdir()
+        for tool in ("cclsp", "gopls"):
+            p = fake_bin / tool
+            p.write_text("#!/bin/sh\nexit 0\n")
+            p.chmod(0o755)
+        (go_only / ".git").mkdir(parents=True)
+        (go_only / "go.mod").write_text("module example.com/only\n")
+        base_env = {"HOME": str(fake_home), "PATH": f"{fake_bin}:/usr/bin:/bin", "CODEX_HOME": str(fake_home / ".codex"), "OPENCODE_CONFIG_DIR": str(fake_home / ".config/opencode")}
+        grep_req = lambda sid, pat="validateRequest": {"session_id": sid, "cwd": str(go_only), "tool_name": "shell", "tool_input": {"command": f"rg {pat} ."}}
+
+        # Unconfigured, disabled, or missing configured launcher (cclsp-mcp) -> silent.
+        self.assertEqual(self.run_hook("codex", "PreToolUse", grep_req("cx-cap"), extra_env=base_env), {})
+        (fake_home / ".codex").mkdir(parents=True)
+        (fake_home / ".codex/config.toml").write_text('[mcp_servers.cclsp]\ncommand = "cclsp-mcp"\nenabled = false\n')
+        self.assertEqual(self.run_hook("codex", "PreToolUse", grep_req("cx-cap"), extra_env=base_env), {})
+        (fake_home / ".codex/config.toml").write_text('[mcp_servers.cclsp]\ncommand = "cclsp-mcp"\n')
+        self.assertEqual(self.run_hook("codex", "PreToolUse", grep_req("cx-cap"), extra_env=base_env), {})
+        (fake_home / ".gemini/config").mkdir(parents=True)
+        (fake_home / ".gemini/config/mcp_config.json").write_text(json.dumps({"mcpServers": {"cclsp": {"command": "cclsp-mcp", "disabled": True}}}))
+        (fake_bin / "cclsp-mcp").write_text("#!/bin/sh\nexit 0\n")
+        (fake_bin / "cclsp-mcp").chmod(0o755)
+        ag_pre = self.run_hook("antigravity", "PreToolUse", {"conversationId": "ag-dis", "cwd": str(go_only), "toolCall": {"name": "run_command", "args": {"CommandLine": "rg validateRequest ."}}}, extra_env=base_env)
+        self.assertEqual(ag_pre, {"decision": "allow"})
+        self.assertEqual(self.run_hook("antigravity", "PreInvocation", {"conversationId": "ag-dis", "cwd": str(go_only)}, extra_env=base_env), {})
+
+        # Enabled codex with cclsp-mcp on PATH -> nudges strictly once even under concurrent greps.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(lambda i: self.run_hook("codex", "PreToolUse", grep_req("cx-cap", f"Symbol{i}"), extra_env=base_env), range(6)))
+        nudges = [r["hookSpecificOutput"]["additionalContext"] for r in results if r.get("hookSpecificOutput")]
+        self.assertEqual(len(nudges), 1)
+        for expected in ("cclsp", "gopls"):
+            self.assertIn(expected, nudges[0])
+
+        # Claude PostToolUseFailure records lsp_errors and suppresses later nudges.
+        (fake_home / ".claude").mkdir(parents=True)
+        (fake_home / ".claude/settings.json").write_text(json.dumps({"enabledPlugins": {"gopls-lsp@claude-plugins-official": True}}))
+        self.run_hook("claude", "PostToolUseFailure", {"session_id": "cl-err", "cwd": str(go_only), "tool_name": "LSP", "error": "timeout"}, extra_env=base_env)
+        self.assertEqual(self.run_hook("claude", "PreToolUse", {"session_id": "cl-err", "cwd": str(go_only), "tool_name": "Grep", "tool_input": {"pattern": "validateRequest"}}, extra_env=base_env), {})
+
+        events = json.loads(self.metrics("report", "--repo", str(go_only), "--json"))["events"]
+        self.assertEqual((events["codex"]["symbol_grep"], events["codex"]["nudges"]), (9, 1))
+        self.assertEqual((events["claude"]["lsp_errors"], events["claude"]["nudges"]), (1, 0))
 
     def test_diff_check_ignores_newer_base_commits_and_names_worktrees(self):
         repo = self.dir / "apple"
