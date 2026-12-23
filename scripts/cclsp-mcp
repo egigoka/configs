@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Ensure user and Homebrew tool bins are visible to GUI-spawned MCP clients.
+for dir in \
+  "$HOME/.local/bin" \
+  "$HOME/go/bin" \
+  "$HOME/.cargo/bin" \
+  "$HOME/.npm-global/bin" \
+  "/opt/homebrew/opt/llvm/bin" \
+  "/opt/homebrew/bin" \
+  "/usr/local/bin"
+do
+  [ -d "$dir" ] && case ":$PATH:" in *":$dir:"*) ;; *) PATH="$dir:$PATH" ;; esac
+done
+export PATH
+
+if [ -z "${CCLSP_CONFIG_PATH:-}" ]; then
+  for candidate in \
+    "$HOME/.config/cclsp/cclsp.json" \
+    "$HOME/configs/cclsp/cclsp.json"
+  do
+    if [ -f "$candidate" ]; then
+      export CCLSP_CONFIG_PATH="$candidate"
+      break
+    fi
+  done
+fi
+
+exec cclsp "$@"

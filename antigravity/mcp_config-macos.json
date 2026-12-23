@@ -48,6 +48,10 @@
       "args": [
         "mcp"
       ]
+    },
+    "cclsp": {
+      "command": "cclsp-mcp",
+      "args": []
     }
   }
 }

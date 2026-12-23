@@ -86,11 +86,13 @@ setup_agent_configs() {
   # forgecode
   install_link "$CONFIGS_DIR/forgecode/permissions.yaml" "$HOME/.config/forge/permissions.yaml"
 
-  # shared cross-harness hook & metrics CLIs
-  mkdir -p "$HOME/.local/bin"
+  # shared cross-harness hook, LSP MCP launcher, & metrics CLIs
+  mkdir -p "$HOME/.local/bin" "$HOME/.config/cclsp"
   install_link "$CONFIGS_DIR/scripts/agent-hook.py" "$HOME/.local/bin/agent-hook"
   install_link "$CONFIGS_DIR/scripts/agent-metrics.py" "$HOME/.local/bin/agent-metrics"
   install_link "$CONFIGS_DIR/scripts/agent-pre-push.py" "$HOME/.local/bin/agent-pre-push"
+  install_link "$CONFIGS_DIR/scripts/cclsp-mcp" "$HOME/.local/bin/cclsp-mcp"
+  install_link "$CONFIGS_DIR/cclsp/cclsp.json" "$HOME/.config/cclsp/cclsp.json"
 
   # claude code
   install_link "$CONFIGS_DIR/claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"

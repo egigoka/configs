@@ -27,6 +27,13 @@
           "mcp"
         ],
         "disabled": false
+      },
+      "cclsp": {
+        "type": "local",
+        "command": [
+          "cclsp-mcp"
+        ],
+        "disabled": false
       }
     },
     "timeout": {

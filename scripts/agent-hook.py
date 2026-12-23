@@ -9,11 +9,15 @@ Handles:
   - Append-only JSONL telemetry (~/.local/state/agent-metrics/events.jsonl)
 """
 
+from __future__ import annotations
+
 import fnmatch
 import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -55,19 +59,51 @@ GREP_TOOLS = {
     "grep", "grep_search", "ripgrep", "search_grep",
 }
 
-LSP_TOOL_HINTS = ("lsp", "graphify", "definition", "references", "hover", "symbol")
+LSP_TOOL_HINTS = (
+    "lsp", "graphify", "definition", "references", "hover",
+    "symbol", "diagnostics", "implementation", "call_hierarchy",
+    "incoming_calls", "outgoing_calls",
+)
 
 SHELL_TOOLS = {"bash", "run_command", "shell", "exec_command", "terminal"}
 
 DELEGATE_TOOLS = {"delegate_task", "invoke_subagent", "agent", "task", "subagent"}
 
 CODE_EXTENSIONS = {
-    ".swift", ".go", ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".kt", ".c", ".cc", ".cpp", ".h",
+    ".swift", ".go", ".rs", ".py", ".pyi", ".ts", ".tsx", ".mts", ".cts",
+    ".js", ".jsx", ".mjs", ".cjs", ".kt", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".m", ".mm",
 }
+
+NON_CODE_EXTENSIONS = {
+    ".md", ".markdown", ".json", ".jsonc", ".toml", ".yaml", ".yml",
+    ".txt", ".log", ".lock", ".csv", ".xml", ".plist", ".ini", ".cfg", ".conf", ".env",
+}
+
+# (lang_key, repo_markers, extensions, server_bin, claude_plugin)
+LSP_LANGUAGES = (
+    ("swift", ("Package.swift", "project.yml"), (".swift",), "sourcekit-lsp", "swift-lsp@claude-plugins-official"),
+    ("c_cpp", ("CMakeLists.txt", "compile_commands.json"), (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".m", ".mm"), "clangd", "clangd-lsp@claude-plugins-official"),
+    ("go", ("go.mod",), (".go",), "gopls", "gopls-lsp@claude-plugins-official"),
+    ("rust", ("Cargo.toml",), (".rs",), "rust-analyzer", "rust-analyzer-lsp@claude-plugins-official"),
+    ("python", ("pyproject.toml", "setup.py", "requirements.txt"), (".py", ".pyi"), "pyright-langserver", "pyright-lsp@claude-plugins-official"),
+    ("typescript", ("tsconfig.json", "package.json"), (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"), "typescript-language-server", "typescript-lsp@claude-plugins-official"),
+)
 
 SHELL_GREP_RE = re.compile(r"(^|[;&|]\s*)(rg|grep|git\s+grep)\b")
 SHELL_GRAPHIFY_RE = re.compile(r"(^|[;&|]\s*)graphify\b")
 PATCH_FILE_RE = re.compile(r"^\*\*\*\s+(?:Update|Add)\s+File:\s+(.+)$", re.MULTILINE)
+DECL_SYMBOL_RE = re.compile(
+    r"^(?:func|def|class|struct|enum|protocol|interface|type|fn|trait|impl|actor|extension)\s+([A-Za-z_][A-Za-z0-9_]{1,})$"
+)
+QUALIFIED_SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.|::)[A-Za-z_][A-Za-z0-9_]+$")
+CALL_SYMBOL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]{2,})\\?\($")
+IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{2,}$")
+GREP_VALUE_FLAGS = {
+    "-A", "-B", "-C", "-m", "-g", "-t", "-T", "-f", "-d", "-M", "-j",
+    "--after-context", "--before-context", "--context", "--max-count", "--glob", "--iglob",
+    "--type", "--type-not", "--file", "--max-depth", "--include", "--exclude", "--exclude-dir",
+    "--color", "--sort", "--sortr", "--threads",
+}
 
 
 def env_flag(name: str, default: bool = True) -> bool:
@@ -160,6 +196,15 @@ def find_post_edit_script(start: Path) -> Path | None:
     return None
 
 
+def find_binary(name: str) -> str | None:
+    if found := shutil.which(name):
+        return found
+    home = Path.home()
+    extra = (home / ".local/bin", home / "go/bin", home / ".cargo/bin", home / ".npm-global/bin",
+             Path("/opt/homebrew/opt/llvm/bin"), Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
+    return next((str(d / name) for d in extra if (d / name).is_file() and os.access(d / name, os.X_OK)), None)
+
+
 def repo_has_graphify(cwd: Path) -> bool:
     git_root = find_git_root(cwd)
     roots = [cwd]
@@ -171,10 +216,148 @@ def repo_has_graphify(cwd: Path) -> bool:
     return any((r / "graphify-out").is_dir() for r in roots)
 
 
-def repo_has_lsp_code(cwd: Path) -> bool:
-    git_root = find_git_root(cwd) or cwd
-    markers = ("go.mod", "Cargo.toml", "Package.swift", "project.yml", "pyproject.toml", "package.json", "tsconfig.json")
-    return any((git_root / m).exists() for m in markers)
+TYPE_TO_EXT = {
+    "swift": ".swift", "c": ".c", "cpp": ".cpp", "objc": ".m",
+    "go": ".go", "rust": ".rs", "py": ".py", "python": ".py",
+    "ts": ".ts", "js": ".js", "typescript": ".ts", "javascript": ".js",
+}
+
+
+def detect_repo_languages(cwd: Path, search_paths: list[str], glob_hint: str = "", type_hint: str = "") -> list[tuple[str, str, str]]:
+    exts = {Path(p).suffix.lower() for p in search_paths if Path(p).suffix}
+    exts.update(re.findall(r"\.[a-z0-9]+", glob_hint.lower()))
+    if ext := TYPE_TO_EXT.get(type_hint.lower()):
+        exts.add(ext)
+    if exts:
+        if matched := [(l, s, p) for l, _m, l_exts, s, p in LSP_LANGUAGES if any(e in l_exts for e in exts)]:
+            return matched
+
+    roots = (git_roots_under(str(cwd)) if cwd.exists() else []) or [cwd]
+    found, seen = [], set()
+    for root in roots:
+        for lang, markers, _exts, server, plugin in LSP_LANGUAGES:
+            if lang in seen:
+                continue
+            has_marker = any((root / m).exists() for m in markers)
+            if not has_marker and lang == "swift":
+                try:
+                    has_marker = any(p.suffix in (".xcodeproj", ".xcworkspace") for p in root.iterdir())
+                except OSError:
+                    has_marker = False
+            if has_marker:
+                seen.add(lang)
+                found.append((lang, server, plugin))
+    return found
+
+
+def load_json_file(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def detect_harness_lsp(harness: str, repo_langs: list[tuple[str, str, str]]) -> tuple[str, list[str]]:
+    installed = [(l, s, p) for l, s, p in repo_langs if find_binary(s)]
+    if not installed:
+        return "", []
+    home = Path.home()
+    servers = [s for _, s, _ in installed]
+
+    if harness == "claude":
+        enabled = load_json_file(home / ".claude/settings.json").get("enabledPlugins")
+        if isinstance(enabled, dict):
+            if plugin_servers := [s for _, s, p in installed if enabled.get(p)]:
+                return "claude_lsp", plugin_servers
+        mcp = load_json_file(home / ".claude.json").get("mcpServers")
+        return ("cclsp", servers) if isinstance(mcp, dict) and "cclsp" in mcp and find_binary("cclsp") else ("", [])
+
+    if not find_binary("cclsp"):
+        return "", []
+    if harness == "antigravity":
+        mcp = load_json_file(home / ".gemini/config/mcp_config.json").get("mcpServers")
+        return ("cclsp", servers) if isinstance(mcp, dict) and "cclsp" in mcp else ("", [])
+    if harness == "codex":
+        codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex")).expanduser()
+        try:
+            text = (codex_home / "config.toml").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return "", []
+        m = re.search(r"(?ms)^\[mcp_servers\.cclsp\]\s*(.*?)(?=^\[|\Z)", text)
+        return ("cclsp", servers) if m and not re.search(r"(?m)^\s*enabled\s*=\s*false\b", m.group(1)) else ("", [])
+    if harness == "opencode":
+        cfg_dir = Path(os.environ.get("OPENCODE_CONFIG_DIR") or (home / ".config/opencode")).expanduser()
+        mcp = load_json_file(cfg_dir / "opencode.json").get("mcp")
+        entry = (mcp.get("servers", mcp) if isinstance(mcp, dict) else {}).get("cclsp")
+        return ("cclsp", servers) if isinstance(entry, dict) and not entry.get("disabled") and entry.get("enabled", True) else ("", [])
+    return "", []
+
+
+def extract_shell_grep(cmd: str) -> tuple[str, list[str], str, str]:
+    for seg in re.split(r"(?:&&|\|\||[;|])", cmd):
+        seg = seg.strip()
+        if not re.match(r"^(?:rg|grep|git\s+grep)\b", seg):
+            continue
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            tokens = seg.split()
+        idx = 2 if (len(tokens) > 1 and tokens[:2] == ["git", "grep"]) else 1
+        pattern, paths, glob_hint, type_hint, lit = "", [], "", "", False
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if not lit and tok == "--":
+                lit = True
+            elif not lit and tok.startswith("-") and tok != "-":
+                flag, eq, inline = tok.partition("=")
+                if not eq and flag.startswith("-e") and len(flag) > 2:
+                    flag, eq, inline = "-e", "=", flag[2:]
+                val = inline if eq else (tokens[idx + 1] if idx + 1 < len(tokens) else "")
+                if flag in ("-e", "--regexp"):
+                    pattern = pattern or val
+                elif flag in ("-g", "--glob", "--iglob", "--include"):
+                    glob_hint = val
+                elif flag in ("-t", "--type"):
+                    type_hint = val
+                if not eq and (flag in ("-e", "--regexp") or flag in GREP_VALUE_FLAGS):
+                    idx += 1
+            elif not pattern:
+                pattern = tok
+            else:
+                paths.append(tok)
+            idx += 1
+        return pattern, paths, glob_hint, type_hint
+    return "", [], "", ""
+
+
+def extract_grep_details(tool_name: str, tool_args: dict, norm_paths: list[str]) -> tuple[str, list[str], str, str]:
+    if tool_name.lower() in SHELL_TOOLS:
+        return extract_shell_grep(str(tool_args.get("command") or tool_args.get("CommandLine") or tool_args.get("cmd") or ""))
+    pattern = str(next((tool_args.get(k) for k in ("pattern", "Pattern", "query", "Query", "regex") if tool_args.get(k)), "")).strip()
+    glob_hint = str(tool_args.get("glob") or tool_args.get("include") or "")
+    if not glob_hint and isinstance(tool_args.get("Includes"), list):
+        glob_hint = " ".join(str(x) for x in tool_args["Includes"])
+    return pattern, list(norm_paths), glob_hint, str(tool_args.get("type") or "")
+
+
+def extract_symbol_from_grep(pattern: str, search_paths: list[str], glob_hint: str = "", type_hint: str = "") -> str:
+    if not pattern or type_hint.lower() in {"md", "markdown", "json", "toml", "yaml", "yml", "txt", "log", "sh"}:
+        return ""
+    glob_exts = set(re.findall(r"\.[a-z0-9]+", glob_hint.lower()))
+    if glob_exts and glob_exts.issubset(NON_CODE_EXTENSIONS):
+        return ""
+    file_exts = [Path(p).suffix.lower() for p in search_paths if Path(p).suffix]
+    if file_exts and all(ext in NON_CODE_EXTENSIONS for ext in file_exts):
+        return ""
+    cleaned = re.sub(r"^(?:\\b)+|(?:\\b)+$", "", pattern.strip()).strip()
+    if m := (DECL_SYMBOL_RE.match(cleaned) or CALL_SYMBOL_RE.match(cleaned)):
+        return m.group(1)
+    if QUALIFIED_SYMBOL_RE.match(cleaned):
+        return cleaned
+    if IDENT_RE.match(cleaned) and ("_" in cleaned or (any(c.isupper() for c in cleaned) and any(c.islower() for c in cleaned))):
+        return cleaned
+    return ""
 
 
 def extract_paths(tool_name: str, args: dict, cwd: str) -> list[str]:
@@ -434,26 +617,23 @@ def run_post_edit_check(edited_paths: list[str], cwd: str) -> tuple[bool | None,
     return False, elapsed, prompt
 
 
-def maybe_lsp_nudge(norm: dict, category: str, state: dict) -> str:
-    if not env_flag("AGENT_LOOP_LSP_NUDGE", False):
+def maybe_lsp_nudge(norm: dict, category: str, state: dict, symbol: str, search_paths: list[str], glob_hint: str, type_hint: str) -> str:
+    if not env_flag("AGENT_LOOP_LSP_NUDGE", True) or category != "grep" or not symbol:
         return ""
-    if category != "grep" or state.get("lsp_nudged"):
+    if state.get("lsp_nudged") or state.get("lsp_calls", 0) > 0 or state.get("lsp_errors", 0) > 0:
         return ""
     cwd_path = Path(norm["cwd"]) if norm["cwd"] else Path.cwd()
     has_graph = repo_has_graphify(cwd_path)
-    has_lsp = repo_has_lsp_code(cwd_path)
-    if not (has_graph or has_lsp):
+    tool_kind, servers = detect_harness_lsp(norm["harness"], detect_repo_languages(cwd_path, search_paths, glob_hint, type_hint))
+    if not tool_kind and not has_graph:
         return ""
     state["lsp_nudged"] = True
-    if has_graph:
-        return (
-            "Loop tip: this repo has graphify-out/ and LSP. Prefer LSP symbol navigation "
-            "or `graphify` queries over repeated grep for definitions, callers, and structure."
-        )
-    return (
-        "Loop tip: prefer LSP symbol navigation (definitions/references) over repeated "
-        "grep for code symbols — faster and uses fewer tokens."
-    )
+    graph_note = " Repo also has graphify-out/ for structural queries." if has_graph else ""
+    if tool_kind == "claude_lsp":
+        return f"LSP active ({', '.join(servers[:3])}). For symbol '{symbol}' definitions, references, or callers, prefer the LSP tool (workspaceSymbol, goToDefinition, findReferences, incomingCalls) over repeated grep.{graph_note}"
+    if tool_kind == "cclsp":
+        return f"LSP active via cclsp ({', '.join(servers[:3])}). For symbol '{symbol}' definitions, references, or callers, prefer cclsp find_workspace_symbols / find_definition / find_references / get_incoming_calls over repeated grep.{graph_note}"
+    return f"Loop tip: this repo has graphify-out/. For symbol '{symbol}' structure and callers, prefer `graphify` queries over repeated grep."
 
 
 def format_response(harness: str, event: str, decision: str, reason: str, context_msgs: list[str]) -> dict:
@@ -516,8 +696,18 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
     reason = ""
     context_msgs: list[str] = []
     nudge_fired = False
+    grep_symbol = ""
+    grep_paths: list[str] = []
+    grep_glob = ""
+    grep_type = ""
     post_edit_ok: bool | None = None
     post_edit_ms = 0
+
+    if category == "grep" and event == "PreToolUse":
+        pattern, grep_paths, grep_glob, grep_type = extract_grep_details(
+            norm["tool_name"], norm["tool_args"], norm["paths"]
+        )
+        grep_symbol = extract_symbol_from_grep(pattern, grep_paths, grep_glob, grep_type)
 
     if mode in ("iterm2", "all"):
         forward_iterm2(harness, norm, payload)
@@ -535,7 +725,10 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
         dirty_state = False
 
         if event == "PreToolUse":
-            nudge = maybe_lsp_nudge(norm, category, state)
+            if category == "lsp":
+                state["lsp_calls"] = int(state.get("lsp_calls", 0)) + 1
+                dirty_state = True
+            nudge = maybe_lsp_nudge(norm, category, state, grep_symbol, grep_paths, grep_glob, grep_type)
             if nudge:
                 nudge_fired = True
                 dirty_state = True
@@ -543,6 +736,10 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
                     state.setdefault("queued", []).append(nudge)
                 else:
                     context_msgs.append(nudge)
+
+        elif event == "PostToolUse" and category == "lsp" and norm["tool_error"]:
+            state["lsp_errors"] = int(state.get("lsp_errors", 0)) + 1
+            dirty_state = True
 
         elif event == "PostToolUse" and not norm["tool_error"] and (
             category == "edit" or (
@@ -582,6 +779,10 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
             "cat": category,
             "decision": decision,
         }
+        if category == "grep" and event == "PreToolUse":
+            record["grep_kind"] = "symbol" if grep_symbol else "text"
+        if category == "lsp" and event == "PostToolUse" and norm["tool_error"]:
+            record["lsp_error"] = True
         if nudge_fired:
             record["nudge"] = "lsp"
         if post_edit_ok is not None:

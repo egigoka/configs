@@ -36,6 +36,13 @@
         "type": "remote",
         "url": "https://mcp.sentry.dev/mcp",
         "oauth": {}
+      },
+      "cclsp": {
+        "type": "local",
+        "command": [
+          "cclsp-mcp"
+        ],
+        "disabled": false
       }
     },
     "timeout": {

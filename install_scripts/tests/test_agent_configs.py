@@ -77,6 +77,25 @@ esac
                 self.assertEqual(server["command"], "open-computer-use")
                 self.assertEqual(server["args"], ["mcp"])
 
+    def test_cclsp_registered_in_all_repo_configs(self):
+        for path in sorted(ROOT.glob("*/opencode.json")):
+            with self.subTest(path=path):
+                mcp = json.loads(path.read_text())["mcp"]
+                server = mcp.get("servers", mcp)["cclsp"]
+                self.assertEqual(server["command"], ["cclsp-mcp"])
+                self.assertFalse(server.get("disabled", False))
+        config = tomllib.loads((ROOT / "codex/codex.toml").read_text())
+        server = config["mcp_servers"]["cclsp"]
+        self.assertEqual(server["command"], "cclsp-mcp")
+        self.assertEqual(server["args"], [])
+        for path in sorted(ROOT.glob("antigravity/mcp_config-*.json")):
+            with self.subTest(path=path):
+                server = json.loads(path.read_text())["mcpServers"]["cclsp"]
+                self.assertEqual(server["command"], "cclsp-mcp")
+                self.assertEqual(server["args"], [])
+        cclsp_cfg = json.loads((ROOT / "cclsp/cclsp.json").read_text())
+        self.assertGreaterEqual(len(cclsp_cfg.get("servers", [])), 6)
+
     def test_missing_open_computer_use_registration_is_added(self):
         self.write_config({name: {"command": name} for name in SERVERS if name != "open-computer-use"})
         self.environment["TEST_MISSING"] = "open-computer-use"

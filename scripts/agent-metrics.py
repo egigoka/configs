@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Metrics, git-outcome analyzer, diff guard, and pipeline benchmark tracker."""
 
+from __future__ import annotations
+
 import argparse
 import collections
 import datetime
@@ -87,7 +89,9 @@ def summarize_events(rows: list[dict]) -> dict:
                 "sessions": set(),
                 "pre_calls": 0,
                 "grep": 0,
+                "symbol_grep": 0,
                 "lsp": 0,
+                "lsp_errors": 0,
                 "edit": 0,
                 "read": 0,
                 "shell": 0,
@@ -107,27 +111,37 @@ def summarize_events(rows: list[dict]) -> dict:
             bucket["pre_calls"] += 1
             if cat in bucket:
                 bucket[cat] += 1
+            if cat == "grep" and r.get("grep_kind") == "symbol":
+                bucket["symbol_grep"] += 1
             if r.get("nudge") == "lsp":
                 bucket["nudges"] += 1
             if r.get("decision") == "deny":
                 bucket["secret_denies"] += 1
-        elif ev == "PostToolUse" and "post_edit_ok" in r:
-            bucket["post_edit_runs"] += 1
-            if not r["post_edit_ok"]:
-                bucket["post_edit_fails"] += 1
-            bucket["post_edit_ms"].append(int(r.get("post_edit_ms", 0)))
+        elif ev == "PostToolUse":
+            if r.get("lsp_error"):
+                bucket["lsp_errors"] += 1
+            if "post_edit_ok" in r:
+                bucket["post_edit_runs"] += 1
+                if not r["post_edit_ok"]:
+                    bucket["post_edit_fails"] += 1
+                bucket["post_edit_ms"].append(int(r.get("post_edit_ms", 0)))
 
     summary = {}
     for h, b in sorted(by_harness.items()):
         total_search = b["grep"] + b["lsp"]
         lsp_pct = round(100.0 * b["lsp"] / total_search, 1) if total_search else 0.0
+        sym_search = b["symbol_grep"] + b["lsp"]
+        sym_lsp_pct = round(100.0 * b["lsp"] / sym_search, 1) if sym_search else None
         avg_ms = round(statistics.mean(b["post_edit_ms"]), 1) if b["post_edit_ms"] else 0.0
         summary[h] = {
             "sessions": len(b["sessions"]),
             "tool_calls": b["pre_calls"],
             "grep": b["grep"],
+            "symbol_grep": b["symbol_grep"],
             "lsp": b["lsp"],
+            "lsp_errors": b["lsp_errors"],
             "lsp_share_pct": lsp_pct,
+            "symbol_lsp_share_pct": sym_lsp_pct,
             "nudges": b["nudges"],
             "post_edit_runs": b["post_edit_runs"],
             "post_edit_fails": b["post_edit_fails"],
@@ -491,13 +505,17 @@ def cmd_report(args: argparse.Namespace) -> int:
     print(f"# Agent Loop Metrics (last {args.days}d, {name or 'all repos'})")
     if event_summary:
         print("\n## Hook Telemetry by Harness")
-        print("| Harness | Sessions | Calls | Grep | LSP/Graph | LSP % | Nudges | Post-Edit Runs | Inline Catches | Avg ms |")
+        print("| Harness | Sessions | Calls | Grep (sym) | LSP/Graph (err) | LSP % | Nudges | Post-Edit Runs | Inline Catches | Avg ms |")
         print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
         for h, s in event_summary.items():
             share = f"{s['lsp_share_pct']}%" if s["grep"] + s["lsp"] else "n/a"
+            if s["symbol_lsp_share_pct"] is not None:
+                share = f"{s['symbol_lsp_share_pct']}% sym"
             latency = s["post_edit_avg_ms"] if s["post_edit_runs"] else "n/a"
+            grep_col = f"{s['grep']} ({s['symbol_grep']})" if s["symbol_grep"] else str(s["grep"])
+            lsp_col = f"{s['lsp']} ({s['lsp_errors']})" if s["lsp_errors"] else str(s["lsp"])
             print(
-                f"| {h} | {s['sessions']} | {s['tool_calls']} | {s['grep']} | {s['lsp']} | "
+                f"| {h} | {s['sessions']} | {s['tool_calls']} | {grep_col} | {lsp_col} | "
                 f"{share} | {s['nudges']} | {s['post_edit_runs']} | "
                 f"{s['post_edit_fails']} | {latency} |"
             )
