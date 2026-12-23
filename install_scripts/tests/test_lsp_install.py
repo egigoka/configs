@@ -111,9 +111,24 @@ install_kotlin_lsp
         self.assertEqual(out.stdout.strip(), "271.4960.0")
 
     def test_bsl_installer_downloads_jar_and_writes_wrapper(self):
-        self.write_stub("java", '#!/bin/sh\necho "java $*"\n')
         fake_jar = self.dir / "fake-bsl.jar"
         fake_jar.write_bytes(b"PK\x03\x04fakejar")
+        # Java 8 (< 21) must skip installation instead of creating a broken wrapper.
+        self.write_stub("java", '#!/bin/sh\necho \'openjdk version "1.8.0_514"\' >&2\n')
+        skip = subprocess.run(
+            ["/bin/bash", "-c", f'''
+source "{INSTALLER}" "{ROOT}"
+github_release_tag() {{ echo "v1.0.7"; }}
+download_file() {{ cp "{fake_jar}" "$2"; }}
+install_bsl_lsp
+'''],
+            env=self.env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(skip.returncode, 0, skip.stderr)
+        self.assertFalse((self.home / ".local/bin/bsl-language-server").exists())
+
+        # Java 25 (>= 21) installs jar and executable wrapper.
+        self.write_stub("java", '#!/bin/sh\n[ "${1:-}" = "-version" ] && { echo \'openjdk version "25.0.5.1"\' >&2; exit 0; }\necho "java $*"\n')
         proc = subprocess.run(
             ["/bin/bash", "-c", f'''
 source "{INSTALLER}" "{ROOT}"

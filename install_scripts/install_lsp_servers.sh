@@ -171,12 +171,25 @@ install_kotlin_lsp() {
   printf 'Warning: kotlin-lsp could not be installed automatically\n' >&2
 }
 
+java_major_version() {
+  have_bin java || return 1
+  local raw=""
+  raw=$(java -version 2>&1 | sed -n 's/.*version "\([^"]*\)".*/\1/p' | head -n 1)
+  case "$raw" in
+    1.*) printf '%s\n' "${raw#1.}" | cut -d. -f1 ;;
+    [0-9]*) printf '%s\n' "$raw" | cut -d. -f1 | cut -d- -f1 ;;
+    *) return 1 ;;
+  esac
+}
+
 install_bsl_lsp() {
   if have_bin bsl-language-server || [ -x "$HOME/.local/bin/bsl-language-server" ]; then
     return 0
   fi
-  if ! have_bin java; then
-    printf 'java not found; skipping bsl-language-server (1C BSL) install\n' >&2
+  local java_ver=""
+  java_ver=$(java_major_version 2>/dev/null || true)
+  if ! [ -n "$java_ver" ] || ! [ "$java_ver" -ge 21 ] 2>/dev/null; then
+    printf 'Java 21+ not found (got: %s); skipping bsl-language-server (1C BSL) install\n' "${java_ver:-none}" >&2
     return 0
   fi
   local tag="" ver="" dest="$HOME/.local/share/bsl-language-server"
