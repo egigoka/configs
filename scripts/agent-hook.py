@@ -64,7 +64,8 @@ GREP_TOOLS = {
 LSP_TOOL_HINTS = (
     "lsp", "graphify", "definition", "references", "hover",
     "symbol", "diagnostics", "implementation", "call_hierarchy",
-    "incoming_calls", "outgoing_calls",
+    "incoming_calls", "outgoing_calls", "bsl-ls", "bsl_ls",
+    "analyze_file", "global_member", "type_info", "type_at_position",
 )
 
 SHELL_TOOLS = {"bash", "run_command", "shell", "exec_command", "terminal"}
@@ -75,6 +76,7 @@ CODE_EXTENSIONS = {
     ".swift", ".go", ".rs", ".py", ".pyi", ".ts", ".tsx", ".mts", ".cts",
     ".js", ".jsx", ".mjs", ".cjs", ".kt", ".kts", ".c", ".cc", ".cpp", ".cxx",
     ".h", ".hh", ".hpp", ".m", ".mm", ".sh", ".bash", ".zsh", ".fish", ".lua", ".nix",
+    ".bsl", ".os",
 }
 
 NON_CODE_EXTENSIONS = {
@@ -95,17 +97,19 @@ LSP_LANGUAGES = (
     ("shell", ("setup.sh",), (".sh", ".bash", ".zsh"), "bash-language-server", ""),
     ("fish", ("config.fish",), (".fish",), "fish-lsp", ""),
     ("nix", ("flake.nix", "default.nix", "shell.nix"), (".nix",), "nil", ""),
+    ("bsl", (".bsl-language-server.json", "Configuration.xml", "packagedef"), (".bsl", ".os"), "bsl-language-server", ""),
 )
 
 SHELL_GREP_RE = re.compile(r"(^|[;&|]\s*)(rg|grep|git\s+grep)\b")
 SHELL_GRAPHIFY_RE = re.compile(r"(^|[;&|]\s*)graphify\b")
 PATCH_FILE_RE = re.compile(r"^\*\*\*\s+(?:Update|Add)\s+File:\s+(.+)$", re.MULTILINE)
 DECL_SYMBOL_RE = re.compile(
-    r"^(?:func|def|class|struct|enum|protocol|interface|type|fn|trait|impl|actor|extension)\s+([A-Za-z_][A-Za-z0-9_]{1,})$"
+    r"^(?:func|def|class|struct|enum|protocol|interface|type|fn|trait|impl|actor|extension|procedure|function|процедура|функция)\s+([^\W\d]\w+)$",
+    re.IGNORECASE,
 )
-QUALIFIED_SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.|::)[A-Za-z_][A-Za-z0-9_]+$")
-CALL_SYMBOL_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]{2,})\\?\($")
-IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{2,}$")
+QUALIFIED_SYMBOL_RE = re.compile(r"^[^\W\d]\w*(?:\.|::)[^\W\d]\w+$")
+CALL_SYMBOL_RE = re.compile(r"^([^\W\d]\w{2,})\\?\($")
+IDENT_RE = re.compile(r"^[^\W\d]\w{2,}$")
 GREP_VALUE_FLAGS = {
     "-A", "-B", "-C", "-m", "-g", "-t", "-T", "-f", "-d", "-M", "-j",
     "--after-context", "--before-context", "--context", "--max-count", "--glob", "--iglob",
@@ -230,6 +234,7 @@ TYPE_TO_EXT = {
     "ts": ".ts", "js": ".js", "typescript": ".ts", "javascript": ".js",
     "kt": ".kt", "kotlin": ".kt", "lua": ".lua",
     "sh": ".sh", "bash": ".sh", "zsh": ".zsh", "fish": ".fish", "nix": ".nix",
+    "bsl": ".bsl", "os": ".os", "1c": ".bsl",
 }
 
 
@@ -290,40 +295,51 @@ def json_mcp_enabled(entry: object) -> bool:
     )
 
 
-def detect_harness_lsp(harness: str, repo_langs: list[tuple[str, str, str]]) -> tuple[str, list[str]]:
-    installed = [(l, s, p) for l, s, p in repo_langs if find_binary(s)]
-    if not installed:
-        return "", []
+def harness_has_mcp(harness: str, name: str) -> bool:
     home = Path.home()
-    servers = [s for _, s, _ in installed]
-
     if harness == "claude":
-        enabled = load_json_file(home / ".claude/settings.json").get("enabledPlugins")
-        if isinstance(enabled, dict):
-            if plugin_servers := [s for _, s, p in installed if enabled.get(p)]:
-                return "claude_lsp", plugin_servers
         mcp = load_json_file(home / ".claude.json").get("mcpServers")
-        return ("cclsp", servers) if isinstance(mcp, dict) and json_mcp_enabled(mcp.get("cclsp")) else ("", [])
-
+        return isinstance(mcp, dict) and json_mcp_enabled(mcp.get(name))
     if harness == "antigravity":
         mcp = load_json_file(home / ".gemini/config/mcp_config.json").get("mcpServers")
-        return ("cclsp", servers) if isinstance(mcp, dict) and json_mcp_enabled(mcp.get("cclsp")) else ("", [])
+        return isinstance(mcp, dict) and json_mcp_enabled(mcp.get(name))
     if harness == "codex":
         codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex")).expanduser()
         try:
             text = (codex_home / "config.toml").read_text(encoding="utf-8", errors="replace")
         except OSError:
-            return "", []
-        m = re.search(r"(?ms)^\[mcp_servers\.cclsp\]\s*(.*?)(?=^\[|\Z)", text)
+            return False
+        m = re.search(rf'(?ms)^\[mcp_servers\.(?:{re.escape(name)}|"{re.escape(name)}")\]\s*(.*?)(?=^\[|\Z)', text)
         if not m or re.search(r"(?m)^\s*enabled\s*=\s*false\b", m.group(1)):
-            return "", []
+            return False
         cm = re.search(r'(?m)^\s*command\s*=\s*["\']([^"\']+)["\']', m.group(1))
-        return ("cclsp", servers) if cm and mcp_command_available(cm.group(1)) else ("", [])
+        return bool(cm and mcp_command_available(cm.group(1)))
     if harness == "opencode":
         cfg_dir = Path(os.environ.get("OPENCODE_CONFIG_DIR") or (home / ".config/opencode")).expanduser()
         mcp = load_json_file(cfg_dir / "opencode.json").get("mcp")
-        entry = (mcp.get("servers", mcp) if isinstance(mcp, dict) else {}).get("cclsp")
-        return ("cclsp", servers) if json_mcp_enabled(entry) else ("", [])
+        entry = (mcp.get("servers", mcp) if isinstance(mcp, dict) else {}).get(name)
+        return json_mcp_enabled(entry)
+    return False
+
+
+def detect_harness_lsp(harness: str, repo_langs: list[tuple[str, str, str]]) -> tuple[str, list[str]]:
+    installed = [(l, s, p) for l, s, p in repo_langs if find_binary(s)]
+    if not installed:
+        return "", []
+    if any(l == "bsl" for l, _, _ in installed) and harness_has_mcp(harness, "bsl-ls"):
+        return "bsl_mcp", ["bsl-language-server"]
+    non_bsl = [(l, s, p) for l, s, p in installed if l != "bsl"]
+    if not non_bsl:
+        return "", []
+    servers = [s for _, s, _ in non_bsl]
+
+    if harness == "claude":
+        enabled = load_json_file(Path.home() / ".claude/settings.json").get("enabledPlugins")
+        if isinstance(enabled, dict):
+            if plugin_servers := [s for _, s, p in non_bsl if p and enabled.get(p)]:
+                return "claude_lsp", plugin_servers
+    if harness_has_mcp(harness, "cclsp"):
+        return "cclsp", servers
     return "", []
 
 
@@ -689,6 +705,8 @@ def maybe_lsp_nudge(norm: dict, category: str, state: dict, symbol: str, search_
         return ""
     state["lsp_nudged"] = True
     graph_note = " Repo also has graphify-out/ for structural queries." if has_graph else ""
+    if tool_kind == "bsl_mcp":
+        return f"1C BSL LSP active via bsl-ls ({', '.join(servers[:3])}). For symbol '{symbol}' definitions, references, or callers, prefer bsl-ls document_symbols / definition / find_references / call_hierarchy / analyze_file over repeated grep.{graph_note}"
     if tool_kind == "claude_lsp":
         return f"LSP active ({', '.join(servers[:3])}). For symbol '{symbol}' definitions, references, or callers, prefer the LSP tool (workspaceSymbol, goToDefinition, findReferences, incomingCalls) over repeated grep.{graph_note}"
     if tool_kind == "cclsp":

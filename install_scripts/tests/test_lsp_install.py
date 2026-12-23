@@ -35,7 +35,7 @@ class LspInstallerTests(unittest.TestCase):
         p.chmod(0o755)
 
     def test_skips_installed_binaries_and_installs_missing_claude_plugins(self):
-        for tool in ("clangd", "gopls", "rust-analyzer", "lua-language-server", "kotlin-lsp", "nil", "sourcekit-lsp"):
+        for tool in ("clangd", "gopls", "rust-analyzer", "lua-language-server", "kotlin-lsp", "bsl-language-server", "nil", "sourcekit-lsp"):
             self.write_stub(tool, "#!/bin/sh\nexit 0\n")
         self.write_stub("claude", '#!/bin/sh\necho "claude $*" >>"$TEST_TRACE"\nexit 0\n')
         plugins_file = self.home / ".claude/plugins/installed_plugins.json"
@@ -109,6 +109,40 @@ install_kotlin_lsp
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = subprocess.run([str(self.home / ".local/bin/kotlin-lsp")], text=True, capture_output=True, check=True)
         self.assertEqual(out.stdout.strip(), "271.4960.0")
+
+    def test_bsl_installer_downloads_jar_and_writes_wrapper(self):
+        fake_jar = self.dir / "fake-bsl.jar"
+        fake_jar.write_bytes(b"PK\x03\x04fakejar")
+        # Java 8 (< 21) must skip installation instead of creating a broken wrapper.
+        self.write_stub("java", '#!/bin/sh\necho \'openjdk version "1.8.0_514"\' >&2\n')
+        skip = subprocess.run(
+            ["/bin/bash", "-c", f'''
+source "{INSTALLER}" "{ROOT}"
+github_release_tag() {{ echo "v1.0.7"; }}
+download_file() {{ cp "{fake_jar}" "$2"; }}
+install_bsl_lsp
+'''],
+            env=self.env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(skip.returncode, 0, skip.stderr)
+        self.assertFalse((self.home / ".local/bin/bsl-language-server").exists())
+
+        # Java 25 (>= 21) installs jar and executable wrapper.
+        self.write_stub("java", '#!/bin/sh\n[ "${1:-}" = "-version" ] && { echo \'openjdk version "25.0.5.1"\' >&2; exit 0; }\necho "java $*"\n')
+        proc = subprocess.run(
+            ["/bin/bash", "-c", f'''
+source "{INSTALLER}" "{ROOT}"
+github_release_tag() {{ echo "v1.0.7"; }}
+download_file() {{ cp "{fake_jar}" "$2"; }}
+install_bsl_lsp
+'''],
+            env=self.env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        wrapper = self.home / ".local/bin/bsl-language-server"
+        self.assertTrue(wrapper.is_file())
+        out = subprocess.run([str(wrapper), "mcp"], env=self.env, text=True, capture_output=True, check=True)
+        self.assertIn("bsl-language-server-exec.jar mcp", out.stdout)
 
     def test_lua_installer_writes_wrapper_not_symlink(self):
         archive_dir = self.dir / "lua-src"

@@ -171,6 +171,44 @@ install_kotlin_lsp() {
   printf 'Warning: kotlin-lsp could not be installed automatically\n' >&2
 }
 
+java_major_version() {
+  have_bin java || return 1
+  local raw=""
+  raw=$(java -version 2>&1 | sed -n 's/.*version "\([^"]*\)".*/\1/p' | head -n 1)
+  case "$raw" in
+    1.*) printf '%s\n' "${raw#1.}" | cut -d. -f1 ;;
+    [0-9]*) printf '%s\n' "$raw" | cut -d. -f1 | cut -d- -f1 ;;
+    *) return 1 ;;
+  esac
+}
+
+install_bsl_lsp() {
+  if have_bin bsl-language-server || [ -x "$HOME/.local/bin/bsl-language-server" ]; then
+    return 0
+  fi
+  local java_ver=""
+  java_ver=$(java_major_version 2>/dev/null || true)
+  if ! [ -n "$java_ver" ] || ! [ "$java_ver" -ge 21 ] 2>/dev/null; then
+    printf 'Java 21+ not found (got: %s); skipping bsl-language-server (1C BSL) install\n' "${java_ver:-none}" >&2
+    return 0
+  fi
+  local tag="" ver="" dest="$HOME/.local/share/bsl-language-server"
+  if tag=$(github_release_tag 1c-syntax/bsl-language-server); then
+    ver=${tag#v}
+    mkdir -p "$dest" || return 1
+    local tmp="$dest/.bsl-language-server-exec.jar.tmp"
+    if download_file "https://github.com/1c-syntax/bsl-language-server/releases/download/${tag}/bsl-language-server-${ver}-exec.jar" "$tmp"; then
+      mv "$tmp" "$dest/bsl-language-server-exec.jar"
+      rm -f "$HOME/.local/bin/bsl-language-server"
+      printf '#!/bin/sh\nexec java -jar "%s/bsl-language-server-exec.jar" "$@"\n' "$dest" > "$HOME/.local/bin/bsl-language-server"
+      chmod +x "$HOME/.local/bin/bsl-language-server"
+      return 0
+    fi
+    rm -f "$tmp"
+  fi
+  printf 'Warning: bsl-language-server could not be installed automatically\n' >&2
+}
+
 install_nil_lsp() {
   if have_bin nil || [ -x "$HOME/.cargo/bin/nil" ]; then
     return 0
@@ -238,6 +276,7 @@ main() {
   install_rust_analyzer_lsp || true
   install_lua_lsp || true
   install_kotlin_lsp || true
+  install_bsl_lsp || true
   install_nil_lsp || true
   if [ "$SETUP_OS" = Darwin ] && ! have_bin sourcekit-lsp; then
     printf 'sourcekit-lsp not found; install Xcode or Swift toolchain for Swift LSP\n' >&2

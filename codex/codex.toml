@@ -149,3 +149,8 @@ tool_timeout_sec = 450
 command = "cclsp-mcp"
 args = []
 startup_timeout_sec = 30
+
+[mcp_servers.bsl-ls]
+command = "bsl-language-server"
+args = ["mcp"]
+startup_timeout_sec = 30
