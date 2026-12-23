@@ -84,21 +84,51 @@ class AgentHookAndMetricsTests(unittest.TestCase):
         self.assertEqual(data["benchmarks"], rows[:1])
 
     def test_review_results_distinguish_no_findings_from_rejected_findings(self):
-        args = ("log-review", "--repo", str(self.repo), "--reviewer", "claude-opus-5-5")
-        self.metrics("log-bench", "--json", json.dumps({"repo": self.repo.name, "kind": "review"}))
-        self.metrics(*args, "--cold-read", "match", "--raised", "0", "--fixed", "1", expected=2)
-        self.metrics(*args, "--cold-read", "match", "--raised", "0", "--fixed", "0")
-        report = ("report", "--repo-name", self.repo.name, "--json")
+        repo = self.dir / "reviewed"
+        self.init_repo(repo)
+        self.git(repo, "commit", "--no-verify", "--allow-empty", "-q", "-m", "fix")
+        args = ("log-review", "--repo", str(repo), "--reviewer", "claude-opus-5-5")
+        self.metrics("log-bench", "--json", json.dumps({"repo": repo.name, "kind": "review"}))
+        # Every raised blocker needs a real fix commit or a written rejection.
+        for evidence in (["--raised", "0", "--fix-commit", "HEAD"], ["--raised", "1"],
+                         ["--raised", "1", "--fix-commit", "deadbeef"], ["--raised", "1", "--reject", " "],
+                         ["--raised", "1", "--fixed", "1"]):
+            with self.subTest(evidence=evidence):
+                self.metrics(*args, "--cold-read", "match", *evidence, expected=2)
+        self.metrics(*args, "--cold-read", "match", "--raised", "0")
+        report = ("report", "--repo-name", repo.name, "--json")
         summary = json.loads(self.metrics(*report))["reviews"]["claude-opus-5-5"]
         self.assertIsNone(summary["actionable_pct"])
         text = self.metrics(*report[:-1])
         self.assertNotIn("below 40%", text)
         self.assertIn("1 review |", text)
-        self.metrics(*args, "--cold-read", "drift", "--raised", "2", "--fixed", "1")
+        self.metrics(*args, "--cold-read", "drift", "--raised", "2", "--fix-commit", "HEAD", "--reject", "input is validated upstream")
         summary = json.loads(self.metrics(*report))["reviews"]["claude-opus-5-5"]
-        self.assertEqual(summary, {"runs": 2, "drift": 1, "raised": 2, "fixed": 1, "actionable_pct": 50.0})
-        self.metrics(*args, "--cold-read", "match", "--raised", "1", "--fixed", "0")
+        self.assertEqual(summary, {"runs": 2, "drift": 1, "raised": 2, "fixed": 1, "unproven": 0, "actionable_pct": 50.0})
+        self.metrics(*args, "--cold-read", "match", "--raised", "1", "--reject", "no trigger")
         self.assertIn("33.3% (1/3) (below 40%)", self.metrics(*report[:-1]))
+        self.assertNotIn("self-reported", self.metrics(*report[:-1]))
+        old_row = {"repo": repo.name, "kind": "review", "reviewer": "claude-opus-5-5", "cold_read": "match",
+                   "blockers_raised": 1, "blockers_actionable": 1}
+        self.metrics("log-bench", "--json", json.dumps(old_row))
+        self.assertIn("(1 self-reported, no fix commit)", self.metrics(*report[:-1]))
+
+    def test_report_reads_remote_default_branch_not_stale_checkout(self):
+        remote, local = self.dir / "remote", self.dir / "local"
+        self.init_repo(remote)
+
+        def commit(lines):
+            (remote / f"f{lines}.txt").write_text("x\n" * lines)
+            self.git(remote, "add", ".")
+            self.git(remote, "commit", "--no-verify", "-q", "-m", f"add {lines}")
+
+        commit(1)
+        self.git(self.dir, "clone", "-q", "-o", "upstream", str(remote), str(local))
+        commit(50)
+        stats = json.loads(self.metrics("report", "--repo", str(local), "--json"))["git"]
+        self.assertEqual((stats["ref"], stats["commits"], stats["p90_loc"], stats["warning"]), ("upstream/main", 2, 50, ""))
+        remote.rename(self.dir / "gone")
+        self.assertIn("WARNING: fetch of upstream/main failed", self.metrics("report", "--repo", str(local)))
 
     def test_git_followups_compare_complete_windows_only(self):
         repo = self.dir / "history"
@@ -390,7 +420,19 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.run_hook("claude", "PostToolUseFailure", {"session_id": "cl-err", "cwd": str(go_only), "tool_name": "LSP", "error": "timeout"}, extra_env=base_env)
         self.assertEqual(self.run_hook("claude", "PreToolUse", {"session_id": "cl-err", "cwd": str(go_only), "tool_name": "Grep", "tool_input": {"pattern": "validateRequest"}}, extra_env=base_env), {})
 
+        # Claude Code defers LSP tools, so only its tip names the load call.
+        self.assertNotIn("ToolSearch", nudges[0])
+        claude_tip = self.run_hook("claude", "PreToolUse", {"session_id": "cl-ok", "cwd": str(self.repo), "tool_name": "Grep", "tool_input": {"pattern": "validateRequest"}}, extra_env=base_env)
+        self.assertIn("`select:LSP`", claude_tip["hookSpecificOutput"]["additionalContext"])
+        tip_flag = "1 LSP tips, 0 LSP calls"
+        self.assertIn(f"codex: {tip_flag}", self.metrics("report", "--repo", str(go_only)))
+
+        # OpenCode hides MCP calls inside `execute`.
+        for code in ("await tools.cclsp.find_references({})", 'await tools["bsl-ls"].definition({})', "await tools.shell({command: 'cclsp'})"):
+            self.run_hook("opencode", "PreToolUse", {"sessionID": "oc-lsp", "cwd": str(go_only), "tool": "execute", "input": {"code": code}}, extra_env=base_env)
+
         events = json.loads(self.metrics("report", "--repo", str(go_only), "--json"))["events"]
+        self.assertEqual((events["opencode"]["tool_calls"], events["opencode"]["lsp"]), (3, 2))
         self.assertEqual((events["codex"]["symbol_grep"], events["codex"]["nudges"]), (9, 1))
         self.assertEqual((events["claude"]["lsp_errors"], events["claude"]["nudges"]), (1, 0))
 
@@ -435,7 +477,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertEqual(res["repo"], "apple")
         logged = subprocess.run(
             ["python3", str(METRICS), "log-review", "--repo", str(worktree), "--reviewer", "gpt-6.3-astra",
-             "--cold-read", "match", "--raised", "1", "--fixed", "1"],
+             "--cold-read", "match", "--raised", "1", "--fix-commit", "HEAD"],
             env=self.env, text=True, capture_output=True, timeout=8, check=False,
         )
         self.assertEqual(logged.returncode, 0, logged.stderr)
@@ -464,6 +506,17 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertTrue(mod.skip_notice_for_head([stale, fresh], "abc1234", head_date))
         self.assertTrue(mod.skip_notice_for_head([{"body": limit + " abc1234"}], "abc1234", "9999"))
         self.assertFalse(mod.skip_notice_for_head([{"body": limit}], "abc1234", "9999"))
+
+        # A check skipped for too few stars is not a review: someone must request one.
+        def comment(login, body, at):
+            return {"author": {"login": login}, "body": body, "createdAt": at, "updatedAt": at}
+        checks = [{"completedAt": "2026-12-20T11:01:00Z"}]
+        few_stars = comment("coderabbitai", "Review skipped: fewer than 10 stars. Use `@coderabbitai review`.", "2026-12-20T11:01:00Z")
+        early, late = (comment("dev", "@coderabbitai review", f"2026-12-20T{at}:00Z") for at in ("10:30", "11:30"))
+        limited = comment("coderabbitai", limit, "2026-12-20T11:31:00Z")
+        for comments, expected in (([few_stars], "unrequested"), ([few_stars, early], "unrequested"),
+                                   ([few_stars, late], "requested"), ([few_stars, late, limited], "limited")):
+            self.assertEqual(mod.coderabbit_skip(checks, comments, "abc1234", head_date), expected)
 
     def test_prune_audit_and_install_git_hook(self):
         skills = self.dir / "skills"

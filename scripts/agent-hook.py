@@ -68,6 +68,9 @@ LSP_TOOL_HINTS = (
     "analyze_file", "global_member", "type_info", "type_at_position",
 )
 
+# OpenCode runs MCP tools inside `execute` code: tools.cclsp.find_references(...)
+EXECUTE_LSP_RE = re.compile(r"""\btools\s*(?:\.\s*|\[\s*["'])(?:lsp|cclsp|bsl[-_]ls)\b""", re.IGNORECASE)
+
 SHELL_TOOLS = {"bash", "run_command", "shell", "exec_command", "terminal"}
 
 DELEGATE_TOOLS = {"delegate_task", "invoke_subagent", "agent", "task", "subagent"}
@@ -490,6 +493,8 @@ def classify_tool(tool_name: str, tool_args: dict) -> str:
         return "none"
     if any(hint in low for hint in LSP_TOOL_HINTS):
         return "lsp"
+    if low == "execute" and EXECUTE_LSP_RE.search(str(tool_args.get("code") or "")):
+        return "lsp"
     if low in GREP_TOOLS:
         return "grep"
     if low in EDIT_TOOLS:
@@ -693,6 +698,14 @@ def run_post_edit_check(edited_paths: list[str], cwd: str) -> tuple[bool | None,
     return False, elapsed, prompt
 
 
+def load_step(harness: str, server: str, *tools: str) -> str:
+    """Claude Code defers these tools, so the tip must name the call that loads them."""
+    if harness != "claude":
+        return ""
+    names = ",".join(f"mcp__{server}__{tool}" if server else tool for tool in tools)
+    return f" If not loaded yet, first call ToolSearch with query `select:{names}`."
+
+
 def maybe_lsp_nudge(norm: dict, category: str, state: dict, symbol: str, search_paths: list[str], glob_hint: str, type_hint: str) -> str:
     if not env_flag("AGENT_LOOP_LSP_NUDGE", True) or category != "grep" or not symbol:
         return ""
@@ -704,13 +717,14 @@ def maybe_lsp_nudge(norm: dict, category: str, state: dict, symbol: str, search_
     if not tool_kind and not has_graph:
         return ""
     state["lsp_nudged"] = True
+    harness = norm["harness"]
     graph_note = " Repo also has graphify-out/ for structural queries." if has_graph else ""
     if tool_kind == "bsl_mcp":
-        return f"1C BSL LSP active via bsl-ls ({', '.join(servers[:3])}). For symbol '{symbol}' definitions, references, or callers, prefer bsl-ls document_symbols / definition / find_references / call_hierarchy / analyze_file over repeated grep.{graph_note}"
+        return f"1C BSL LSP active via bsl-ls ({', '.join(servers[:3])}). For symbol '{symbol}' definitions, references, or callers, prefer bsl-ls document_symbols / definition / find_references / call_hierarchy / analyze_file over repeated grep.{load_step(harness, 'bsl-ls', 'document_symbols', 'definition', 'find_references', 'call_hierarchy', 'analyze_file')}{graph_note}"
     if tool_kind == "claude_lsp":
-        return f"LSP active ({', '.join(servers[:3])}). For symbol '{symbol}' definitions, references, or callers, prefer the LSP tool (workspaceSymbol, goToDefinition, findReferences, incomingCalls) over repeated grep.{graph_note}"
+        return f"LSP active ({', '.join(servers[:3])}). For symbol '{symbol}' definitions, references, or callers, prefer the LSP tool (workspaceSymbol, goToDefinition, findReferences, incomingCalls) over repeated grep.{load_step(harness, '', 'LSP')}{graph_note}"
     if tool_kind == "cclsp":
-        return f"LSP active via cclsp ({', '.join(servers[:3])}). For symbol '{symbol}' definitions, references, or callers, prefer cclsp find_workspace_symbols / find_definition / find_references / get_incoming_calls over repeated grep.{graph_note}"
+        return f"LSP active via cclsp ({', '.join(servers[:3])}). For symbol '{symbol}' definitions, references, or callers, prefer cclsp find_workspace_symbols / find_definition / find_references / get_incoming_calls over repeated grep.{load_step(harness, 'cclsp', 'find_workspace_symbols', 'find_definition', 'find_references', 'get_incoming_calls')}{graph_note}"
     return f"Loop tip: this repo has graphify-out/. For symbol '{symbol}' structure and callers, prefer `graphify` queries over repeated grep."
 
 
