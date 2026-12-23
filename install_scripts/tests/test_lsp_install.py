@@ -64,6 +64,52 @@ main
             "claude plugin install lua-lsp@claude-plugins-official",
         ])
 
+        # All 8 plugins present must succeed under /bin/bash (Bash 3.2) with set -u.
+        plugins_file.write_text(json.dumps({
+            "plugins": {
+                f"{p}@claude-plugins-official": []
+                for p in ("swift-lsp", "clangd-lsp", "gopls-lsp", "pyright-lsp", "typescript-lsp", "rust-analyzer-lsp", "kotlin-lsp", "lua-lsp")
+            }
+        }))
+        self.trace.unlink()
+        proc2 = subprocess.run(
+            ["/bin/bash", "-c", f'''
+source "{INSTALLER}" "{ROOT}"
+install_latest_npm_packages() {{ echo "npm $*" >>"$TEST_TRACE"; }}
+have_bin() {{ [ "$1" = npm ] && return 0; command -v "$1" >/dev/null 2>&1; }}
+main
+'''],
+            env=self.env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        self.assertEqual(self.trace.read_text().splitlines(), [
+            "npm cclsp typescript typescript-language-server pyright bash-language-server fish-lsp",
+        ])
+
+    def test_kotlin_installer_supports_linux_tarball(self):
+        archive_root = self.dir / "kt-src"
+        bin_dir = archive_root / "kotlin-server-271.4960.0/bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "intellij-server").write_text("#!/bin/sh\necho 271.4960.0\n")
+        (bin_dir / "intellij-server").chmod(0o755)
+        tarball = self.dir / "kotlin.tar.gz"
+        subprocess.run(["tar", "-czf", str(tarball), "-C", str(archive_root), "kotlin-server-271.4960.0"], check=True)
+
+        env = dict(self.env, SETUP_OS="Linux")
+        proc = subprocess.run(
+            ["/bin/bash", "-c", f'''
+source "{INSTALLER}" "{ROOT}"
+ARCH=x86_64
+github_release_tag() {{ echo "kotlin-lsp/v271.4960.0"; }}
+download_file() {{ cp "{tarball}" "$2"; }}
+install_kotlin_lsp
+'''],
+            env=env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = subprocess.run([str(self.home / ".local/bin/kotlin-lsp")], text=True, capture_output=True, check=True)
+        self.assertEqual(out.stdout.strip(), "271.4960.0")
+
     def test_lua_installer_writes_wrapper_not_symlink(self):
         archive_dir = self.dir / "lua-src"
         (archive_dir / "bin").mkdir(parents=True)

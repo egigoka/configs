@@ -144,14 +144,21 @@ install_kotlin_lsp() {
   if have_bin kotlin-lsp || [ -x "$HOME/.local/bin/kotlin-lsp" ]; then
     return 0
   fi
-  [ "$SETUP_OS" = Darwin ] || return 0
-  local tag="" ver="" suffix="" tmp="" dest="$HOME/.local/share/kotlin-lsp"
-  [ "$ARCH" = arm64 ] && suffix="-aarch64"
+  local tag="" ver="" suffix="" ext="" tmp="" dest="$HOME/.local/share/kotlin-lsp"
+  case "$SETUP_OS:$ARCH" in
+    Darwin:arm64) suffix="-aarch64"; ext="sit" ;;
+    Darwin:x86_64) suffix=""; ext="sit" ;;
+    Linux:aarch64|Linux:arm64) suffix="-aarch64"; ext="tar.gz" ;;
+    Linux:x86_64) suffix=""; ext="tar.gz" ;;
+    *) return 0 ;;
+  esac
   if tag=$(github_release_tag Kotlin/kotlin-lsp); then
     ver=${tag#kotlin-lsp/v}
     tmp=$(mktemp -d) || return 1
-    if download_file "https://download.jetbrains.com/language-server/kotlin-server/${ver}/kotlin-server-${ver}${suffix}.sit" "$tmp/kotlin.sit" &&
-      unzip -q "$tmp/kotlin.sit" -d "$tmp/out" &&
+    mkdir -p "$tmp/out"
+    local url="https://download.jetbrains.com/language-server/kotlin-server/${ver}/kotlin-server-${ver}${suffix}.${ext}"
+    if download_file "$url" "$tmp/kotlin.${ext}" &&
+      { [ "$ext" = sit ] && unzip -q "$tmp/kotlin.${ext}" -d "$tmp/out" || tar -xzf "$tmp/kotlin.${ext}" -C "$tmp/out"; } &&
       [ -x "$tmp/out/kotlin-server-${ver}/bin/intellij-server" ]; then
       rm -rf "$dest"
       mv "$tmp/out/kotlin-server-${ver}" "$dest"
@@ -217,6 +224,7 @@ PY
     missing=("${plugins[@]}")
   fi
 
+  [ "${#missing[@]}" -gt 0 ] || return 0
   for p in "${missing[@]}"; do
     claude plugin install "${p}@claude-plugins-official" ||
       printf 'Warning: failed to install Claude plugin %s\n' "$p" >&2
