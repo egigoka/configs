@@ -349,6 +349,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertEqual(off_resp, {})
 
     def test_lsp_nudge_capability_gates_harnesses_and_tracks_metrics(self):
+        import concurrent.futures
         fake_home, fake_bin, go_only = self.dir / "fake-home", self.dir / "fake-bin", self.dir / "go-only"
         fake_bin.mkdir()
         for tool in ("cclsp", "gopls"):
@@ -360,27 +361,38 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         base_env = {"HOME": str(fake_home), "PATH": f"{fake_bin}:/usr/bin:/bin", "CODEX_HOME": str(fake_home / ".codex"), "OPENCODE_CONFIG_DIR": str(fake_home / ".config/opencode")}
         grep_req = lambda sid, pat="validateRequest": {"session_id": sid, "cwd": str(go_only), "tool_name": "shell", "tool_input": {"command": f"rg {pat} ."}}
 
-        # Unconfigured and disabled codex -> silent.
+        # Unconfigured, disabled, or missing configured launcher (cclsp-mcp) -> silent.
         self.assertEqual(self.run_hook("codex", "PreToolUse", grep_req("cx-cap"), extra_env=base_env), {})
         (fake_home / ".codex").mkdir(parents=True)
         (fake_home / ".codex/config.toml").write_text('[mcp_servers.cclsp]\ncommand = "cclsp-mcp"\nenabled = false\n')
         self.assertEqual(self.run_hook("codex", "PreToolUse", grep_req("cx-cap"), extra_env=base_env), {})
-
-        # Enabled codex -> nudges once with concrete cclsp hint, never denies subsequent greps.
         (fake_home / ".codex/config.toml").write_text('[mcp_servers.cclsp]\ncommand = "cclsp-mcp"\n')
-        ctx = self.run_hook("codex", "PreToolUse", grep_req("cx-cap"), extra_env=base_env)["hookSpecificOutput"]["additionalContext"]
-        for expected in ("cclsp", "gopls", "validateRequest"):
-            self.assertIn(expected, ctx)
-        for _ in range(3):
-            self.assertEqual(self.run_hook("codex", "PreToolUse", grep_req("cx-cap", "OtherSymbol"), extra_env=base_env), {})
+        self.assertEqual(self.run_hook("codex", "PreToolUse", grep_req("cx-cap"), extra_env=base_env), {})
+        (fake_home / ".gemini/config").mkdir(parents=True)
+        (fake_home / ".gemini/config/mcp_config.json").write_text(json.dumps({"mcpServers": {"cclsp": {"command": "cclsp-mcp", "disabled": True}}}))
+        (fake_bin / "cclsp-mcp").write_text("#!/bin/sh\nexit 0\n")
+        (fake_bin / "cclsp-mcp").chmod(0o755)
+        ag_pre = self.run_hook("antigravity", "PreToolUse", {"conversationId": "ag-dis", "cwd": str(go_only), "toolCall": {"name": "run_command", "args": {"CommandLine": "rg validateRequest ."}}}, extra_env=base_env)
+        self.assertEqual(ag_pre, {"decision": "allow"})
+        self.assertEqual(self.run_hook("antigravity", "PreInvocation", {"conversationId": "ag-dis", "cwd": str(go_only)}, extra_env=base_env), {})
 
-        # Session that already used LSP is not nudged; LSP errors are tracked.
-        self.run_hook("codex", "PreToolUse", {"session_id": "cx-used", "cwd": str(go_only), "tool_name": "cclsp_find_definition", "tool_input": {}}, extra_env=base_env)
-        self.run_hook("codex", "PostToolUse", {"session_id": "cx-used", "cwd": str(go_only), "tool_name": "cclsp_find_definition", "tool_input": {}, "tool_response": {"is_error": True, "error": "timeout"}}, extra_env=base_env)
-        self.assertEqual(self.run_hook("codex", "PreToolUse", grep_req("cx-used"), extra_env=base_env), {})
+        # Enabled codex with cclsp-mcp on PATH -> nudges strictly once even under concurrent greps.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(lambda i: self.run_hook("codex", "PreToolUse", grep_req("cx-cap", f"Symbol{i}"), extra_env=base_env), range(6)))
+        nudges = [r["hookSpecificOutput"]["additionalContext"] for r in results if r.get("hookSpecificOutput")]
+        self.assertEqual(len(nudges), 1)
+        for expected in ("cclsp", "gopls"):
+            self.assertIn(expected, nudges[0])
 
-        summary = json.loads(self.metrics("report", "--repo", str(go_only), "--json"))["events"]["codex"]
-        self.assertEqual((summary["symbol_grep"], summary["lsp"], summary["lsp_errors"], summary["nudges"]), (7, 1, 1, 1))
+        # Claude PostToolUseFailure records lsp_errors and suppresses later nudges.
+        (fake_home / ".claude").mkdir(parents=True)
+        (fake_home / ".claude/settings.json").write_text(json.dumps({"enabledPlugins": {"gopls-lsp@claude-plugins-official": True}}))
+        self.run_hook("claude", "PostToolUseFailure", {"session_id": "cl-err", "cwd": str(go_only), "tool_name": "LSP", "error": "timeout"}, extra_env=base_env)
+        self.assertEqual(self.run_hook("claude", "PreToolUse", {"session_id": "cl-err", "cwd": str(go_only), "tool_name": "Grep", "tool_input": {"pattern": "validateRequest"}}, extra_env=base_env), {})
+
+        events = json.loads(self.metrics("report", "--repo", str(go_only), "--json"))["events"]
+        self.assertEqual((events["codex"]["symbol_grep"], events["codex"]["nudges"]), (9, 1))
+        self.assertEqual((events["claude"]["lsp_errors"], events["claude"]["nudges"]), (1, 0))
 
     def test_diff_check_ignores_newer_base_commits_and_names_worktrees(self):
         repo = self.dir / "apple"

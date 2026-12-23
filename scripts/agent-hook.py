@@ -11,6 +11,8 @@ Handles:
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -258,6 +260,28 @@ def load_json_file(path: Path) -> dict:
         return {}
 
 
+def mcp_command_available(cmd: object) -> bool:
+    exe = cmd[0] if isinstance(cmd, list) and cmd else (cmd if isinstance(cmd, str) else "")
+    if not isinstance(exe, str) or not exe.strip():
+        return False
+    exe = os.path.expanduser(exe.strip())
+    ok = (os.path.isfile(exe) and os.access(exe, os.X_OK)) if os.sep in exe else bool(find_binary(exe))
+    if not ok:
+        return False
+    if os.path.basename(exe) == "cclsp-mcp":
+        return bool(find_binary("cclsp"))
+    return True
+
+
+def json_mcp_enabled(entry: object) -> bool:
+    return (
+        isinstance(entry, dict)
+        and not entry.get("disabled")
+        and entry.get("enabled", True) is not False
+        and mcp_command_available(entry.get("command"))
+    )
+
+
 def detect_harness_lsp(harness: str, repo_langs: list[tuple[str, str, str]]) -> tuple[str, list[str]]:
     installed = [(l, s, p) for l, s, p in repo_langs if find_binary(s)]
     if not installed:
@@ -271,13 +295,11 @@ def detect_harness_lsp(harness: str, repo_langs: list[tuple[str, str, str]]) -> 
             if plugin_servers := [s for _, s, p in installed if enabled.get(p)]:
                 return "claude_lsp", plugin_servers
         mcp = load_json_file(home / ".claude.json").get("mcpServers")
-        return ("cclsp", servers) if isinstance(mcp, dict) and "cclsp" in mcp and find_binary("cclsp") else ("", [])
+        return ("cclsp", servers) if isinstance(mcp, dict) and json_mcp_enabled(mcp.get("cclsp")) else ("", [])
 
-    if not find_binary("cclsp"):
-        return "", []
     if harness == "antigravity":
         mcp = load_json_file(home / ".gemini/config/mcp_config.json").get("mcpServers")
-        return ("cclsp", servers) if isinstance(mcp, dict) and "cclsp" in mcp else ("", [])
+        return ("cclsp", servers) if isinstance(mcp, dict) and json_mcp_enabled(mcp.get("cclsp")) else ("", [])
     if harness == "codex":
         codex_home = Path(os.environ.get("CODEX_HOME") or (home / ".codex")).expanduser()
         try:
@@ -285,12 +307,15 @@ def detect_harness_lsp(harness: str, repo_langs: list[tuple[str, str, str]]) -> 
         except OSError:
             return "", []
         m = re.search(r"(?ms)^\[mcp_servers\.cclsp\]\s*(.*?)(?=^\[|\Z)", text)
-        return ("cclsp", servers) if m and not re.search(r"(?m)^\s*enabled\s*=\s*false\b", m.group(1)) else ("", [])
+        if not m or re.search(r"(?m)^\s*enabled\s*=\s*false\b", m.group(1)):
+            return "", []
+        cm = re.search(r'(?m)^\s*command\s*=\s*["\']([^"\']+)["\']', m.group(1))
+        return ("cclsp", servers) if cm and mcp_command_available(cm.group(1)) else ("", [])
     if harness == "opencode":
         cfg_dir = Path(os.environ.get("OPENCODE_CONFIG_DIR") or (home / ".config/opencode")).expanduser()
         mcp = load_json_file(cfg_dir / "opencode.json").get("mcp")
         entry = (mcp.get("servers", mcp) if isinstance(mcp, dict) else {}).get("cclsp")
-        return ("cclsp", servers) if isinstance(entry, dict) and not entry.get("disabled") and entry.get("enabled", True) else ("", [])
+        return ("cclsp", servers) if json_mcp_enabled(entry) else ("", [])
     return "", []
 
 
@@ -418,6 +443,10 @@ def normalize_event(harness: str, cli_event: str, payload: dict) -> dict:
         tool_resp = payload.get("tool_response")
         if isinstance(tool_resp, dict) and tool_resp.get("is_error"):
             tool_error = str(tool_resp.get("error") or "error")
+        elif payload.get("error"):
+            tool_error = str(payload.get("error"))
+        elif event == "PostToolUseFailure":
+            tool_error = "error"
 
     return {
         "harness": harness,
@@ -458,6 +487,29 @@ def classify_tool(tool_name: str, tool_args: dict) -> str:
 def session_state_file(harness: str, session_id: str) -> Path:
     digest = hashlib.sha256(f"{harness}:{session_id}".encode("utf-8")).hexdigest()[:16]
     return state_root() / "sessions" / f"{digest}.json"
+
+
+@contextlib.contextmanager
+def session_state_lock(harness: str, session_id: str):
+    lock_path = session_state_file(harness, session_id).with_suffix(".lock")
+    handle = None
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = lock_path.open("a+", encoding="utf-8")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    except OSError:
+        if handle is not None:
+            handle.close()
+            handle = None
+    try:
+        yield
+    finally:
+        if handle is not None:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            handle.close()
 
 
 def load_session_state(harness: str, session_id: str) -> dict:
@@ -721,52 +773,53 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
 
     loop_enabled = mode in ("loop", "all") and not env_flag("AGENT_LOOP_DISABLE", False)
     if loop_enabled and decision == "allow":
-        state = load_session_state(harness, norm["session_id"])
-        dirty_state = False
+        with session_state_lock(harness, norm["session_id"]):
+            state = load_session_state(harness, norm["session_id"])
+            dirty_state = False
 
-        if event == "PreToolUse":
-            if category == "lsp":
-                state["lsp_calls"] = int(state.get("lsp_calls", 0)) + 1
-                dirty_state = True
-            nudge = maybe_lsp_nudge(norm, category, state, grep_symbol, grep_paths, grep_glob, grep_type)
-            if nudge:
-                nudge_fired = True
-                dirty_state = True
-                if harness == "antigravity":
-                    state.setdefault("queued", []).append(nudge)
-                else:
-                    context_msgs.append(nudge)
-
-        elif event == "PostToolUse" and category == "lsp" and norm["tool_error"]:
-            state["lsp_errors"] = int(state.get("lsp_errors", 0)) + 1
-            dirty_state = True
-
-        elif event == "PostToolUse" and not norm["tool_error"] and (
-            category == "edit" or (
-                harness == "opencode" and norm["tool_name"].lower() == "execute"
-                and EDIT_INTENT_RE.search(json.dumps(norm["tool_args"]))
-            )
-        ):
-            targets = norm["paths"] if category == "edit" else recently_modified_git_files(norm["cwd"])
-            post_edit_ok, post_edit_ms, lint_msg = run_post_edit_check(targets, norm["cwd"])
-            if lint_msg:
-                if harness == "antigravity":
-                    state.setdefault("queued", []).append(lint_msg)
+            if event == "PreToolUse":
+                if category == "lsp":
+                    state["lsp_calls"] = int(state.get("lsp_calls", 0)) + 1
                     dirty_state = True
-                else:
-                    context_msgs.append(lint_msg)
+                nudge = maybe_lsp_nudge(norm, category, state, grep_symbol, grep_paths, grep_glob, grep_type)
+                if nudge:
+                    nudge_fired = True
+                    dirty_state = True
+                    if harness == "antigravity":
+                        state.setdefault("queued", []).append(nudge)
+                    else:
+                        context_msgs.append(nudge)
 
-        elif event == "PreInvocation" and harness == "antigravity":
-            queued = state.get("queued") or []
-            if queued:
-                context_msgs.extend(str(m) for m in queued)
-                state["queued"] = []
+            elif event in ("PostToolUse", "PostToolUseFailure") and category == "lsp" and norm["tool_error"]:
+                state["lsp_errors"] = int(state.get("lsp_errors", 0)) + 1
                 dirty_state = True
 
-        if dirty_state:
-            save_session_state(harness, norm["session_id"], state)
+            elif event == "PostToolUse" and not norm["tool_error"] and (
+                category == "edit" or (
+                    harness == "opencode" and norm["tool_name"].lower() == "execute"
+                    and EDIT_INTENT_RE.search(json.dumps(norm["tool_args"]))
+                )
+            ):
+                targets = norm["paths"] if category == "edit" else recently_modified_git_files(norm["cwd"])
+                post_edit_ok, post_edit_ms, lint_msg = run_post_edit_check(targets, norm["cwd"])
+                if lint_msg:
+                    if harness == "antigravity":
+                        state.setdefault("queued", []).append(lint_msg)
+                        dirty_state = True
+                    else:
+                        context_msgs.append(lint_msg)
 
-    if mode in ("loop", "all") and event in ("PreToolUse", "PostToolUse", "SessionStart", "Stop"):
+            elif event == "PreInvocation" and harness == "antigravity":
+                queued = state.get("queued") or []
+                if queued:
+                    context_msgs.extend(str(m) for m in queued)
+                    state["queued"] = []
+                    dirty_state = True
+
+            if dirty_state:
+                save_session_state(harness, norm["session_id"], state)
+
+    if mode in ("loop", "all") and event in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "SessionStart", "Stop"):
         cwd_path = Path(norm["cwd"]) if norm["cwd"] else None
         git_root = find_git_root(cwd_path) if cwd_path and cwd_path.exists() else None
         record = {
@@ -781,7 +834,7 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
         }
         if category == "grep" and event == "PreToolUse":
             record["grep_kind"] = "symbol" if grep_symbol else "text"
-        if category == "lsp" and event == "PostToolUse" and norm["tool_error"]:
+        if category == "lsp" and event in ("PostToolUse", "PostToolUseFailure") and norm["tool_error"]:
             record["lsp_error"] = True
         if nudge_fired:
             record["nudge"] = "lsp"

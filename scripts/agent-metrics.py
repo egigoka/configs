@@ -117,10 +117,10 @@ def summarize_events(rows: list[dict]) -> dict:
                 bucket["nudges"] += 1
             if r.get("decision") == "deny":
                 bucket["secret_denies"] += 1
-        elif ev == "PostToolUse":
+        elif ev in ("PostToolUse", "PostToolUseFailure"):
             if r.get("lsp_error"):
                 bucket["lsp_errors"] += 1
-            if "post_edit_ok" in r:
+            if ev == "PostToolUse" and "post_edit_ok" in r:
                 bucket["post_edit_runs"] += 1
                 if not r["post_edit_ok"]:
                     bucket["post_edit_fails"] += 1
