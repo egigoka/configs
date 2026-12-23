@@ -74,6 +74,14 @@
           "cclsp-mcp"
         ],
         "disabled": false
+      },
+      "bsl-ls": {
+        "type": "local",
+        "command": [
+          "bsl-language-server",
+          "mcp"
+        ],
+        "disabled": false
       }
     },
     "timeout": {
@@ -454,6 +462,56 @@
     },
     {
       "action": "cua-driver_end_session",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "bsl-ls_analyze_file",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "bsl-ls_call_hierarchy",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "bsl-ls_definition",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "bsl-ls_document_symbols",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "bsl-ls_find_references",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "bsl-ls_global_member_info",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "bsl-ls_global_member_search",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "bsl-ls_hover",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "bsl-ls_type_at_position",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "bsl-ls_type_info",
       "resource": "*",
       "effect": "allow"
     },

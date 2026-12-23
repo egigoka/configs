@@ -38,7 +38,7 @@ configure_claude_mcp_servers() {
 import json
 import sys
 
-names = ("cua-driver", "open-computer-use", "xcode", "mobile-mcp", "xcodebuild-mcp", "safari-mcp", "sentry")
+names = ("cua-driver", "open-computer-use", "xcode", "mobile-mcp", "xcodebuild-mcp", "safari-mcp", "sentry", "bsl-ls")
 
 def registered(server):
     if not isinstance(server, dict):
@@ -66,6 +66,7 @@ PY
   claude_mcp_server_present xcodebuild-mcp "$user_servers" || claude mcp add -s user xcodebuild-mcp -e XCODEBUILDMCP_SENTRY_DISABLED=true -- xcodebuildmcp mcp || return
   claude_mcp_server_present safari-mcp "$user_servers" || claude mcp add -s user safari-mcp -- /usr/bin/safaridriver --mcp || return
   claude_mcp_server_present sentry "$user_servers" || claude mcp add -s user -t http sentry https://mcp.sentry.dev/mcp || return
+  claude_mcp_server_present bsl-ls "$user_servers" || claude mcp add -s user bsl-ls -- bsl-language-server mcp || return
 }
 
 setup_agent_configs() {

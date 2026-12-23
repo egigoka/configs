@@ -43,6 +43,14 @@
           "cclsp-mcp"
         ],
         "disabled": false
+      },
+      "bsl-ls": {
+        "type": "local",
+        "command": [
+          "bsl-language-server",
+          "mcp"
+        ],
+        "disabled": false
       }
     },
     "timeout": {

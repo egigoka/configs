@@ -24,6 +24,12 @@
     "cclsp": {
       "command": "cclsp-mcp",
       "args": []
+    },
+    "bsl-ls": {
+      "command": "bsl-language-server",
+      "args": [
+        "mcp"
+      ]
     }
   }
 }

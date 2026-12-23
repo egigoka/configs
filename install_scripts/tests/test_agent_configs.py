@@ -11,7 +11,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MODULES = ROOT / "install_scripts/setup"
-SERVERS = ("cua-driver", "open-computer-use", "xcode", "mobile-mcp", "xcodebuild-mcp", "safari-mcp", "sentry")
+SERVERS = ("cua-driver", "open-computer-use", "xcode", "mobile-mcp", "xcodebuild-mcp", "safari-mcp", "sentry", "bsl-ls")
 
 
 class AgentConfigTests(unittest.TestCase):
@@ -96,6 +96,23 @@ esac
         cclsp_cfg = json.loads((ROOT / "cclsp/cclsp.json").read_text())
         self.assertGreaterEqual(len(cclsp_cfg.get("servers", [])), 11)
 
+    def test_bsl_ls_registered_in_all_repo_configs(self):
+        for path in sorted(ROOT.glob("*/opencode.json")):
+            with self.subTest(path=path):
+                mcp = json.loads(path.read_text())["mcp"]
+                server = mcp.get("servers", mcp)["bsl-ls"]
+                self.assertEqual(server["command"], ["bsl-language-server", "mcp"])
+                self.assertFalse(server.get("disabled", False))
+        config = tomllib.loads((ROOT / "codex/codex.toml").read_text())
+        server = config["mcp_servers"]["bsl-ls"]
+        self.assertEqual(server["command"], "bsl-language-server")
+        self.assertEqual(server["args"], ["mcp"])
+        for path in sorted(ROOT.glob("antigravity/mcp_config-*.json")):
+            with self.subTest(path=path):
+                server = json.loads(path.read_text())["mcpServers"]["bsl-ls"]
+                self.assertEqual(server["command"], "bsl-language-server")
+                self.assertEqual(server["args"], ["mcp"])
+
     def test_missing_open_computer_use_registration_is_added(self):
         self.write_config({name: {"command": name} for name in SERVERS if name != "open-computer-use"})
         self.environment["TEST_MISSING"] = "open-computer-use"
@@ -132,7 +149,7 @@ esac
                 self.trace.unlink()
 
     def test_invalid_server_entries_fall_back_to_cli(self):
-        self.write_config(dict(zip(SERVERS, ({}, [], None, {"command": 3}, {"type": "http"}, {"type": "unknown"}, {}))))
+        self.write_config(dict(zip(SERVERS, ({}, [], None, {"command": 3}, {"type": "http"}, {"type": "unknown"}, {}, {}))))
         result = self.run_config()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), [f"mcp get {name}" for name in SERVERS])

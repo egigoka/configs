@@ -394,6 +394,22 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertEqual((events["codex"]["symbol_grep"], events["codex"]["nudges"]), (9, 1))
         self.assertEqual((events["claude"]["lsp_errors"], events["claude"]["nudges"]), (1, 0))
 
+        # 1C BSL Cyrillic symbol grep nudges toward bsl-ls MCP when configured.
+        bsl_repo = self.dir / "bsl-repo"
+        (bsl_repo / ".git").mkdir(parents=True)
+        (bsl_repo / "Configuration.xml").write_text("<MetaDataObject/>\n")
+        (fake_bin / "bsl-language-server").write_text("#!/bin/sh\nexit 0\n")
+        (fake_bin / "bsl-language-server").chmod(0o755)
+        (fake_home / ".codex/config.toml").write_text('[mcp_servers.bsl-ls]\ncommand = "bsl-language-server"\nargs = ["mcp"]\n')
+        bsl_resp = self.run_hook(
+            "codex", "PreToolUse",
+            {"session_id": "cx-bsl", "cwd": str(bsl_repo), "tool_name": "shell", "tool_input": {"command": 'rg "Функция ПолучитьСумму" Module.bsl'}},
+            extra_env=base_env,
+        )
+        bsl_ctx = bsl_resp["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("bsl-ls", bsl_ctx)
+        self.assertIn("ПолучитьСумму", bsl_ctx)
+
     def test_diff_check_ignores_newer_base_commits_and_names_worktrees(self):
         repo = self.dir / "apple"
         self.init_repo(repo)

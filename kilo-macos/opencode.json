@@ -30,6 +30,11 @@
       "command": ["cclsp-mcp"],
       "enabled": true
     },
+    "bsl-ls": {
+      "type": "local",
+      "command": ["bsl-language-server", "mcp"],
+      "enabled": true
+    },
     "open-computer-use": {
       "type": "local",
       "command": ["open-computer-use", "mcp"],
