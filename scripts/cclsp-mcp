@@ -11,7 +11,7 @@ for dir in \
   "/opt/homebrew/bin" \
   "/usr/local/bin"
 do
-  [ -d "$dir" ] && case ":$PATH:" in *":$dir:"*) ;; *) PATH="$dir:$PATH" ;; esac
+  [ -d "$dir" ] && case ":$PATH:" in *":$dir:"*) ;; *) PATH="$PATH:$dir" ;; esac
 done
 export PATH
 
@@ -25,6 +25,34 @@ if [ -z "${CCLSP_CONFIG_PATH:-}" ]; then
       break
     fi
   done
+fi
+
+# Filter out servers whose binaries are not installed on this host so cclsp
+# never crashes with ENOENT when preloading workspace language servers.
+if [ -n "${CCLSP_CONFIG_PATH:-}" ] && [ -f "$CCLSP_CONFIG_PATH" ] && command -v python3 >/dev/null 2>&1; then
+  filtered_dir="${XDG_CACHE_HOME:-$HOME/.cache}/cclsp"
+  mkdir -p "$filtered_dir"
+  if filtered_cfg=$(python3 - "$CCLSP_CONFIG_PATH" "$filtered_dir" <<'PY'
+import hashlib, json, os, shutil, sys
+src, dst_dir = sys.argv[1], sys.argv[2]
+data = json.load(open(src, encoding="utf-8"))
+servers = []
+for s in data.get("servers", []):
+    cmd = s.get("command") or []
+    exe = cmd[0] if isinstance(cmd, list) and cmd else ""
+    if exe and (shutil.which(exe) or (os.sep in exe and os.access(exe, os.X_OK))):
+        servers.append(s)
+key = hashlib.sha256(f"{src}\0{os.environ.get('PATH', '')}".encode("utf-8")).hexdigest()[:12]
+dst = os.path.join(dst_dir, f"active-{key}.json")
+tmp = f"{dst}.{os.getpid()}.tmp"
+with open(tmp, "w", encoding="utf-8") as handle:
+    json.dump({"servers": servers}, handle, indent=2)
+os.replace(tmp, dst)
+print(dst)
+PY
+  ) && [ -f "$filtered_cfg" ]; then
+    export CCLSP_CONFIG_PATH="$filtered_cfg"
+  fi
 fi
 
 exec cclsp "$@"

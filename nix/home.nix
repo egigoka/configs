@@ -202,6 +202,10 @@ in
     android-studio
     android-tools # provides adb for mobile-mcp
     rustup        
+    rust-analyzer
+    gopls
+    lua-language-server
+    nil
     gcc           
     clang-tools   # provides clang-format
     cmake         

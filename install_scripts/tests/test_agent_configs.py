@@ -94,7 +94,7 @@ esac
                 self.assertEqual(server["command"], "cclsp-mcp")
                 self.assertEqual(server["args"], [])
         cclsp_cfg = json.loads((ROOT / "cclsp/cclsp.json").read_text())
-        self.assertGreaterEqual(len(cclsp_cfg.get("servers", [])), 6)
+        self.assertGreaterEqual(len(cclsp_cfg.get("servers", [])), 11)
 
     def test_missing_open_computer_use_registration_is_added(self):
         self.write_config({name: {"command": name} for name in SERVERS if name != "open-computer-use"})
@@ -213,6 +213,7 @@ update_setup_caveman() {{ echo caveman >>"$TEST_TRACE"; }}
 configure_graphify_agent() {{ echo graphify >>"$TEST_TRACE"; }}
 install_usage() {{ :; }}
 install_cua_driver() {{ :; }}
+install_lsp_servers() {{ :; }}
 bash() {{
   [ "$1" = "$CONFIGS_DIR/install_scripts/update_swiftui_expert_skill.sh" ] || return 12
   [ "$2" = "$OPENCODE_CONFIG_DIR" ] || return 13
@@ -256,6 +257,7 @@ rm -f "$HOME/tools.done" "$HOME/vendor.done"
 prepare_opencode_tools() {{ :; }}
 install_opencode_tools() {{ touch "$HOME/tools.done"; }}
 install_cua_driver() {{ :; }}
+install_lsp_servers() {{ :; }}
 install_usage() {{ :; }}
 prepare_external_agent_skills() {{ :; }}
 update_setup_vendor_skills() {{ touch "$HOME/vendor.done"; }}
@@ -291,6 +293,7 @@ unset GIT_TERMINAL_PROMPT
 prepare_opencode_tools() {{ echo prepare >>"$TEST_TRACE"; }}
 install_opencode_tools() {{ echo tools >>"$TEST_TRACE"; }}
 install_cua_driver() {{ echo cua >>"$TEST_TRACE"; }}
+install_lsp_servers() {{ echo lsps >>"$TEST_TRACE"; }}
 install_opencode_builds() {{
   [ -z "${{GIT_TERMINAL_PROMPT+x}}" ] || return 31
   echo builds >>"$TEST_TRACE"
@@ -310,7 +313,7 @@ install_agent_tools || exit
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), [
-            "prepare", "tools", "cua", "builds", "usage", "graphify", "swiftui",
+            "prepare", "tools", "cua", "lsps", "builds", "usage", "graphify", "swiftui",
             "caveman", "unslop", "selected", "apple",
         ])
 

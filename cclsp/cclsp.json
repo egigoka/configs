@@ -29,6 +29,31 @@
       "extensions": ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
       "command": ["typescript-language-server", "--stdio"],
       "rootDir": "."
+    },
+    {
+      "extensions": ["sh", "bash", "zsh"],
+      "command": ["bash-language-server", "start"],
+      "rootDir": "."
+    },
+    {
+      "extensions": ["fish"],
+      "command": ["fish-lsp", "start"],
+      "rootDir": "."
+    },
+    {
+      "extensions": ["kt", "kts"],
+      "command": ["kotlin-lsp", "--stdio"],
+      "rootDir": "."
+    },
+    {
+      "extensions": ["lua"],
+      "command": ["lua-language-server"],
+      "rootDir": "."
+    },
+    {
+      "extensions": ["nix"],
+      "command": ["nil"],
+      "rootDir": "."
     }
   ]
 }
