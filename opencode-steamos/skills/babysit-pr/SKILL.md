@@ -66,6 +66,15 @@ Kill the old one only if its events do not reach you.
 With either watcher: when an event needs no action, end your turn without a
 message. Never post or say "still waiting".
 
+## Fleet runs instead of CI
+
+GitHub CI is slow. For the user's own repos, run the CI jobs with `fleet-run`
+(see the `fleet` skill) and gate on green `fleet/*` statuses for the head
+commit. Do not wait for pending GitHub checks that the fleet run covers. A
+GitHub check that already failed still needs a fix or a written reason.
+Checks that branch protection requires, checks the fleet cannot run, and review
+bots still gate. Wait for GitHub CI only when no suitable fleet machine is up.
+
 ## GitHub rate limits
 
 `gh pr create`, `gh pr view`, and `gh pr checks` use GraphQL. When GraphQL is

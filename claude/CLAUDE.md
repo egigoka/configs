@@ -5,6 +5,8 @@ after long process is done, notify user by using `~/.scripts/notify.py your mess
 
 include measured build and test times (vs base branch when available) in every PR description; if build or test time increased, investigate and fix the regression in the PR
 
+builds and tests run on the fleet, not on slow GitHub CI: use `fleet-run` (see the `fleet` skill), LAN or direct route first, Tailscale only when that fails. If Tailscale fails too, debug it. Gate on GitHub CI only when the machines are truly down
+
 visual proof in PRs and user replies (capture before editing when changing UI):
 - if behavior involves motion, interaction, or a multi-step flow: include before and after video in the PR and show both directly to the user
 - else if UI/layout/visual change where video is not applicable: include before and after screenshots in the PR and show both directly to the user
