@@ -159,15 +159,23 @@ def fetch_default_branch(repo: Path) -> tuple[str, str]:
         return subprocess.run(["git", "-C", str(repo), *args], text=True, capture_output=True, check=False,
                               timeout=60, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
 
-    refs = git("for-each-ref", "--format=%(symref:lstrip=2)", "refs/remotes/*/HEAD").stdout.split()
-    if not refs:
-        return "HEAD", "no remote default branch found, read local HEAD. Run `git remote set-head <remote> --auto`" if git("remote").stdout.strip() else ""
-    ref = next((r for r in refs if r.startswith("origin/")), refs[0])
+    remotes = git("remote").stdout.split()
+    if not remotes:
+        return "HEAD", ""
+    remote = "origin" if "origin" in remotes else remotes[0]
+    error = ""
     try:
-        proc = git("fetch", "--quiet", *ref.split("/", 1))
-        error = proc.stderr.strip() if proc.returncode else ""
+        # A remote can change its default branch. `set-head --auto` asks it which one is current.
+        for args in (("fetch", "--quiet", remote), ("remote", "set-head", remote, "--auto")):
+            proc = git(*args)
+            if proc.returncode:
+                error = proc.stderr.strip()
+                break
     except subprocess.TimeoutExpired:
         error = "timed out"
+    ref = git("symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD").stdout.strip()
+    if not ref:
+        return "HEAD", f"no default branch found on {remote}, read local HEAD: {error}"
     return ref, f"fetch of {ref} failed, commits may be missing: {error}" if error else ""
 
 

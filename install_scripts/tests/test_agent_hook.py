@@ -150,11 +150,15 @@ class AgentHookAndMetricsTests(unittest.TestCase):
         commit(50)
         stats = json.loads(self.metrics("report", "--repo", str(local), "--json"))["git"]
         self.assertEqual((stats["ref"], stats["commits"], stats["p90_loc"], stats["warning"]), ("upstream/main", 2, 50, ""))
-        self.git(local, "remote", "set-head", "upstream", "--delete")
-        self.assertIn("WARNING: no remote default branch found", self.metrics("report", "--repo", str(local)))
-        self.git(local, "remote", "set-head", "upstream", "main")
+        # The remote moves its default branch and keeps the old one.
+        self.git(remote, "checkout", "-q", "-b", "trunk")
+        commit(20)
+        stats = json.loads(self.metrics("report", "--repo", str(local), "--json"))["git"]
+        self.assertEqual((stats["ref"], stats["commits"], stats["warning"]), ("upstream/trunk", 3, ""))
         remote.rename(self.dir / "gone")
-        self.assertIn("WARNING: fetch of upstream/main failed", self.metrics("report", "--repo", str(local)))
+        self.assertIn("WARNING: fetch of upstream/trunk failed", self.metrics("report", "--repo", str(local)))
+        self.git(local, "remote", "set-head", "upstream", "--delete")
+        self.assertIn("WARNING: no default branch found on upstream", self.metrics("report", "--repo", str(local)))
 
     def test_git_followups_compare_complete_windows_only(self):
         repo = self.dir / "history"
@@ -546,12 +550,14 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         # The head commit is older than both notices, but the check started between them.
         old_limit, limit = (comment("coderabbitai", "## Review limit reached", at) for at in ("10:59", "11:31"))
         forged = comment("coderabbit-fan", "Review limit reached", "11:31")
+        other_limit = comment("coderabbitai", "The client retries on `API rate limit exceeded`.", "11:31")
         cases = (
             ("nobody asked", "skipping", [few_stars], 1),
             ("asked on an earlier head", "skipping", [few_stars, early], 1),
             ("only quoted the command", "skipping", [few_stars, quoted], 1),
             ("limit from an earlier head", "skipping", [old_limit], 1),
             ("limit notice from a person", "skipping", [few_stars, forged], 1),
+            ("bot mentions another limit", "skipping", [few_stars, other_limit], 1),
             ("asked, no answer yet", "skipping", [few_stars, late], None),
             ("review runs", "pending", [few_stars, late], None),
             ("limit reached", "skipping", [late, limit], 0),
