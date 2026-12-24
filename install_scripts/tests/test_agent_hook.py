@@ -522,6 +522,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
             ("limit from an earlier head", "skipping", [old_limit], 1),
             ("limit notice from a person", "skipping", [few_stars, forged], 1),
             ("bot mentions another limit", "skipping", [few_stars, other_limit], 1),
+            ("review failed", "fail", [few_stars], 1),
             ("asked, no answer yet", "skipping", [few_stars, late], None),
             ("review runs", "pending", [few_stars, late], None),
             ("limit reached", "skipping", [late, limit], 0),

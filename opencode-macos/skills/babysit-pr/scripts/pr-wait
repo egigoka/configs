@@ -469,7 +469,7 @@ class Watcher:
                 done = on_head or any(short in s["body"] for s in summaries)
             # A finished review turns CodeRabbit's check to SUCCESS. While the check is
             # SKIPPED, a review object on the head is only a reply in a thread.
-            no_review = not done or all(c["bucket"] == "skipping" for c in own_checks.values())
+            no_review = not done or all(c["bucket"] != "pass" for c in own_checks.values())
             if bot == "coderabbit" and own_checks and no_review:
                 gap = coderabbit_gap(list(own_checks.values()), comments)
                 done = skipped = gap == "limited"
