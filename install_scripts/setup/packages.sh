@@ -135,6 +135,47 @@ install_usage() {
   uv tool install --force --refresh "git+https://github.com/egigoka/usage.git@main"
 }
 
+install_command_line_tools() {
+  xcode-select -p >/dev/null 2>&1 && return 0
+
+  # softwareupdate lists the tools only while this marker file exists.
+  local marker=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress label
+  touch "$marker" || return
+  label=$(softwareupdate -l 2>/dev/null | sed -n 's/^.*Label: \(Command Line Tools.*\)$/\1/p' | sort -V | tail -1)
+  [ -z "$label" ] || sudo softwareupdate -i "$label"
+  rm -f "$marker"
+  xcode-select -p >/dev/null 2>&1 && return 0
+  printf 'Command Line Tools are missing. Run: xcode-select --install\n' >&2
+  return 1
+}
+
+find_homebrew() {
+  command -v brew || ls /opt/homebrew/bin/brew /usr/local/bin/brew 2>/dev/null | head -1
+}
+
+install_homebrew() {
+  local brew_path installer result
+  brew_path=$(find_homebrew)
+  if [ -z "$brew_path" ]; then
+    installer=$(mktemp) || return
+    curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 \
+      https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$installer" && \
+      /bin/bash "$installer"
+    result=$?
+    rm -f "$installer"
+    [ "$result" -eq 0 ] || return "$result"
+    brew_path=$(find_homebrew)
+  fi
+  [ -n "$brew_path" ] || return 1
+  eval "$("$brew_path" shellenv bash)"
+}
+
+# Skip apps installed outside Homebrew: their casks refuse to overwrite them.
+install_macos_casks() {
+  [ -d /Applications/Karabiner-Elements.app ] || install_if_missing karabiner-elements || return
+  [ -d /Applications/Ting.app ] || install_if_missing egigoka/cask-notinbrew/ting
+}
+
 prepare_host_packages() {
   case "$SETUP_OS" in
     Linux)
@@ -162,6 +203,9 @@ prepare_host_packages() {
       esac
       ;;
     Darwin)
+      install_command_line_tools || return
+      install_homebrew || return
+      install_macos_casks || printf 'Some macOS apps were not installed\n' >&2
       ;;
     *)
       printf 'Unsupported OS: %s\n' "$SETUP_OS" >&2
