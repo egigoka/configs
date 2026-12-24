@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pathlib
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -548,6 +549,128 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
                     except SystemExit as stop:
                         code = stop.code
                 self.assertEqual(code, expected)
+
+    def history(self, *args):
+        return json.loads(self.metrics("history", "--json", *args))
+
+    def test_history_ranks_slow_and_repeated_failures_across_agents(self):
+        now = time.time()
+        stamp = lambda offset: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now + offset))
+        self.env.update(CLAUDE_CONFIG_DIR=str(self.dir / "claude"), CODEX_HOME=str(self.dir / "codex"), XDG_DATA_HOME=str(self.dir))
+        projects = self.dir / "claude/projects/demo"
+        projects.mkdir(parents=True)
+
+        def claude(call, start, end, tool, command, error=None):
+            return [
+                {"timestamp": stamp(start), "cwd": "/work/demo", "message": {"content": [
+                    {"type": "tool_use", "id": call, "name": tool, "input": {"command": command}}]}},
+                {"timestamp": stamp(end), "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": call, "is_error": bool(error), "content": error or "ok"}]}},
+            ]
+
+        trace = "Exit code 1\nTraceback (most recent call last):\n  File \"/a/b.py\", line 3\nKeyError: 'id'"
+        first = (claude("a", -900, -300, "Bash", "for i in 1 2; do sleep 300; done")
+                 + claude("b", -200, -199, "Bash", "cd /work && API_TOKEN=hunter2 python3 run.py --key hunter2", trace)
+                 + claude("q", -9000, -100, "AskUserQuestion", "")
+                 + claude("old", -40 * 86400, -39 * 86400, "Bash", "make"))
+        # A resumed session repeats call "a". It must count once.
+        second = first[:2] + claude("c", -90, -89, "Bash", "python3 run.py", trace)
+        for name, rows in (("one", first), ("two", second)):
+            (projects / f"{name}.jsonl").write_text("not json\n" + "".join(json.dumps(r) + "\n" for r in rows))
+
+        sessions = self.dir / "codex/sessions"
+        sessions.mkdir(parents=True)
+        (sessions / "rollout.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [
+            {"timestamp": stamp(-60), "type": "session_meta", "payload": {"cwd": "/work/other"}},
+            {"timestamp": stamp(-50), "payload": {"type": "custom_tool_call", "call_id": "x", "name": "exec",
+                                                  "input": "await tools.exec_command({cmd:`git push origin`})"}},
+            {"timestamp": stamp(-40), "payload": {"type": "custom_tool_call_output", "call_id": "x", "output": [
+                {"type": "input_text", "text": "Script failed\nWall time 9 seconds\nOutput:\n"}, {"type": "input_text", "text": "fatal: no"}]}},
+        ]))
+
+        (self.dir / "opencode").mkdir()
+        with contextlib.closing(sqlite3.connect(self.dir / "opencode/opencode.db")) as db, db:
+            db.execute("CREATE TABLE session_v2 (id, directory)")
+            db.execute("CREATE TABLE session_part (session_id, message_id, ordinal, type, time_created, data)")
+            db.execute("INSERT INTO session_v2 VALUES ('s', '/work/demo')")
+            ms = int(now * 1000)
+            db.execute("INSERT INTO session_part VALUES ('s', 'm', 0, 'tool', ?, ?)", (ms - 5000, json.dumps({
+                "id": "o", "name": "execute", "time": {"ran": ms - 5000, "completed": ms - 3000},
+                "state": {"status": "completed", "input": {"code": "tools.shell({command:'ls -la'})"}, "content": [],
+                          "metadata": {"toolCalls": [{"tool": "shell", "status": "error"}]}}})))
+
+        data = self.history()
+        self.assertEqual({h: (r["calls"], r["failed"]) for h, r in data["harnesses"].items()},
+                         {"claude": (4, 2), "codex": (1, 1), "opencode": (1, 1)})
+        self.assertEqual((data["slow"][0]["group"], data["slow"][0]["total_min"]), ("Bash: sleep loop", 10.0))
+        groups = {r["group"] for r in data["slow"]}
+        self.assertEqual(groups, {"Bash: sleep loop", "Bash: python3", "exec: git push", "execute: ls"})
+        error, = data["repeated_errors"]
+        self.assertEqual((error["group"], error["error"], error["transcripts"]), ("Bash: python3", "KeyError: 'id'", 2))
+        self.assertNotIn("hunter2", json.dumps(data))
+        self.assertEqual(set(self.history("--repo", "other")["harnesses"]), {"codex"})
+
+    def test_history_command_groups_never_show_arguments(self):
+        metrics = load_script(METRICS)
+        for command, expected in {
+            "echo synthetic-secret": "Bash: echo",
+            "git push hunter2": "Bash: git push",
+            "xcrun secretword": "Bash: xcrun",
+            "yarn secretword": "Bash: yarn",
+            "end=$((SECONDS+90)); until test -f x; do sleep 5; done": "Bash: sleep loop",
+            "TOKEN=$(echo hunter2) curl x": "Bash: curl",
+            'TOKEN="$(echo "hunter2 x")" curl x': "Bash: TOKEN",
+            "TOKEN=first\\ hunter2 curl x": "Bash: TOKEN",
+            'TOKEN="a\\" hunter2" curl x': "Bash: TOKEN",
+            "TOKEN=$'a\\' hunter2' curl x": "Bash: TOKEN",
+            "echo>/tmp/hunter2": "Bash: echo",
+            "cd /a hunter2": "Bash: cd",
+            "git\nhunter": "Bash: git",
+            "/opt/a\\ hunter2/run": "Bash",
+            'cd "/a b" && A=1 B=\'x y\' python3 hunter2': "Bash: python3",
+        }.items():
+            with self.subTest(command=command):
+                self.assertEqual(metrics.command_group("Bash", command), expected)
+
+    def test_history_error_signatures_mask_paths_with_spaces(self):
+        metrics = load_script(METRICS)
+        for output, expected in {
+            "error: /Users/Jane Doe/Client Alpha/file missing": "error: <path> missing",
+            "error: '/Users/Jane Doe/Client Alpha/My File' missing": "error: '<path>' missing",
+            "error: /tmp/one two three four five red/file missing": "error: <path> missing",
+            "error: ~/a/b not found in /c/d": "error: <path> not found in <path>",
+        }.items():
+            with self.subTest(output=output):
+                self.assertEqual(metrics.error_signature(output), expected)
+
+    def test_history_ranks_groups_before_rounding(self):
+        call = {"harness": "claude", "session": "s", "cmd": "", "failed": False, "output": "", "ref": "r", "start": 1.0}
+        calls = [dict(call, tool="Fast", end=1.1), dict(call, tool="Slow", end=3.9)]
+        self.assertEqual([r["group"] for r in load_script(METRICS).summarize_history(calls, 1)["slow"]], ["Slow"])
+
+    def test_history_reads_codex_commands_and_nested_exit_codes(self):
+        metrics = load_script(METRICS)
+        nested = json.dumps({"i": 0, "status": "fulfilled", "value": {"exit_code": 65, "output": "error: broken"}})
+        outputs = {
+            "git status": ("Process exited with code 0\nOutput:\nProcess exited with code 1", False),
+            "make all": ("Wall time: 1\nProcess exited with code 2\nOutput:\nboom", True),
+            "swift test": ([{"type": "input_text", "text": "Script completed\nOutput:\n"}, {"type": "input_text", "text": nested}], True),
+            "cat log": ('Process exited with code 0\nOutput:\n{"exit_code": 1, "output": "example"}', False),
+            "go test": ('Script completed\nOutput:\n[{"value": {"exit_code": 1, "output": "error"}}]', True),
+            "git diff\necho ok": ("Process exited with code 0\nOutput:\n", False),
+            "python3 a.py": ([{"type": "input_text", "text": "Script completed\nOutput:\n"}, {"type": "input_text", "text": '{"exit_code": 0, "output": "error"}'}], False),
+        }
+        sessions = self.dir / "sessions"
+        sessions.mkdir()
+        rows = []
+        for command, (output, _) in outputs.items():
+            rows.append({"payload": {"type": "function_call", "call_id": command, "name": "exec_command", "arguments": json.dumps({"cmd": command})}})
+            rows.append({"payload": {"type": "function_call_output", "call_id": command, "output": output}})
+        (sessions / "a.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        calls = list(metrics.codex_calls(self.dir, 0))
+        self.assertEqual({c["cmd"]: c["failed"] for c in calls}, {k: v[1] for k, v in outputs.items()})
+        self.assertEqual(metrics.error_signature(calls[2]["output"]), "error: broken")
+        self.assertIn("exec: git diff", {metrics.command_group("exec", c["cmd"]) for c in calls})
 
     def test_prune_audit_and_install_git_hook(self):
         skills = self.dir / "skills"
