@@ -35,10 +35,19 @@ Read it before connecting; this file names SSH aliases only.
 | `proxmoxt` / `proxmoxlocal` | `proxmox` | Hypervisor. Light jobs only. |
 | `beyondt` / `beyondlocal` | `beyond` | Dev host, no free RAM for jobs. |
 | `workt` / `workw` | `work` | Arch under WSL2. Unstable: the VM restarts under load. Never run tests or builds there. |
+| `fuckingm1` / `fuckingm1t` / `fuckingm1w` | `fuckingm1` | M1 MacBook Air, 16G. Apple build and test host. `fuckingm1` is the home LAN. |
 | `oyanlocal` | `oyan` | Windows PC reached through WSL. Home LAN only. |
 | `17t` | `work` | Second alias for the work host; same rules as `workt`. |
 
-There is no other macOS machine. Apple builds and macOS-only tests stay local.
+`fuckingm1` is the only remote macOS machine. Before sending it work:
+
+- Check `xcodebuild -version` and `xcrun simctl list runtimes` there; fall back
+  to local when the toolchain a job needs is missing.
+- Run at most one simulator job at a time, as on this Mac.
+- Keep signing keys, provisioning profiles and release credentials off it.
+  Signing and publishing stay local. Do not register it as a GitHub runner.
+- FileVault is on. After a reboot it stays offline until someone unlocks it at
+  the keyboard, so never reboot it remotely.
 
 ## Agent CLIs per host
 
@@ -67,7 +76,8 @@ Verify with `opencode --version; codex --version; claude --version; which openco
 
 ## Placing work
 
-1. Apple work: local, within the Mac limits above.
+1. Apple builds and tests: `fuckingm1`, then local within the Mac limits above.
+   Signing, releases and physical devices: local only.
 2. Linux-capable heavy work: `oracle`, then `hostingby` with permission.
 3. Light checks: `steamdeckt` or `proxmoxt`.
 4. Never `workt`, `hetzner` or `beyondt` for jobs.
