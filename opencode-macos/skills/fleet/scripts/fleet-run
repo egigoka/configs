@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Run a build or test command for one commit on a fleet host.
+
+Sends the commit over SSH, runs the command in a clean checkout on the host,
+streams the output, and posts the result as a GitHub commit status.
+
+Exit codes: the command's own code, or
+  2    bad input, or the host key is locked
+  69   no route to the host works
+  75   the host failed before or during the run; the result is unknown
+"""
+
+import argparse
+import base64
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+BAD_INPUT, UNREACHABLE, HOST_FAILED = 2, 69, 75
+UNLOCKED = Path.home() / ".ssh/.unlocked"
+
+# Runs on the host. Holds the one-job lock, and stops the job when the SSH
+# connection closes, so a killed client never leaves a build behind.
+RUNNER = r"""
+use strict; use Fcntl ':flock'; use POSIX ':sys_wait_h';
+my $job = shift; unlink $0;
+my $dir = "$ENV{HOME}/fleet";
+open my $lock, '+>>', "$dir/.lock" or die "lock: $!";
+if (!flock($lock, LOCK_EX | LOCK_NB)) {
+  seek $lock, 0, 0; my $owner = <$lock> // "another job\n";
+  print STDERR "fleet-run: waiting for $owner";
+  flock($lock, LOCK_EX) or die "lock: $!";
+}
+truncate $lock, 0; syswrite $lock, "$job, started " . localtime() . "\n";
+my $start = time;
+my $pid = fork // die "fork: $!";
+if (!$pid) {
+  setpgrp(0, 0);
+  open STDIN, '<', '/dev/null';
+  exec 'bash', "$dir/.jobs/$job.sh" or exit 75;
+}
+sub stop { kill 'TERM', -$pid; sleep 2; kill 'KILL', -$pid; unlink "$dir/.jobs/$job.sh"; exit 75 }
+$SIG{$_} = \&stop for qw(TERM HUP INT PIPE);
+while (1) {
+  if (waitpid($pid, WNOHANG) > 0) {
+    my $code = $? & 127 ? 128 + ($? & 127) : $? >> 8;
+    unlink "$dir/.jobs/$job.sh";
+    print STDERR "fleet-run: command took ", time - $start, "s\n";
+    exit $code;
+  }
+  my $ready = ''; vec($ready, 0, 1) = 1;
+  stop() if select($ready, undef, undef, 0.5) > 0 && !sysread(STDIN, my $byte, 1);
+}
+"""
+
+JOB = """
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" CI=1
+cd "$HOME/fleet/"{repo} || exit 75
+git checkout -q -f --detach {sha} || exit 75
+git clean -fdq || exit 75
+git update-ref -d refs/fleet/{job}
+bash -c {command}
+code=$?
+# 75 and 255 mean "host failed" to the client.
+case $code in 75|255) code=1 ;; esac
+exit $code
+"""
+
+
+class FleetError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def log(message):
+    print(f"fleet-run: {message}", file=sys.stderr, flush=True)
+
+
+def git(*args):
+    result = subprocess.run(["git", *args], capture_output=True, text=True)
+    if result.returncode:
+        raise FleetError(BAD_INPUT, result.stderr.strip())
+    return result.stdout.strip()
+
+
+def ssh_settings(alias):
+    """Return the host name and unlocked key for a configured alias, or None."""
+    output = subprocess.run(["ssh", "-G", alias], capture_output=True, text=True).stdout
+    fields = [line.split(" ", 1) for line in output.splitlines() if " " in line]
+    hostname = next((value for name, value in fields if name == "hostname"), alias)
+    if hostname == alias:
+        return None
+    names = [Path(value).name for name, value in fields if name == "identityfile"]
+    key = next((UNLOCKED / name for name in names if (UNLOCKED / name).is_file()), None)
+    if key is None:
+        raise FleetError(BAD_INPUT, f"SSH key for {alias} is locked. Ask the user to run sshunlock.")
+    return hostname, key
+
+
+def ssh_command(key):
+    return ["ssh", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8"]
+
+
+def connect(host):
+    """Pick the first route that answers: home LAN, then direct, then Tailscale."""
+    routes = [(alias, settings) for alias in (f"{host}local", host, f"{host}t")
+              if (settings := ssh_settings(alias))]
+    if not routes:
+        raise FleetError(BAD_INPUT, f"{host} is not in ~/.ssh/config")
+    for alias, (_, key) in routes:
+        result = subprocess.run([*ssh_command(key), alias, "true"], capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL)
+        if result.returncode == 0:
+            log(f"using {alias}")
+            return alias, ssh_command(key)
+        reason = (result.stderr.strip().splitlines() or ["no answer"])[-1]
+        log(f"{alias} failed: {reason}")
+    raise FleetError(UNREACHABLE, f"no route to {host}. Debug Tailscale first (see the fleet skill). "
+                     "Use GitHub CI only when the machine is down.")
+
+
+def on_host(ssh, alias, script, what):
+    result = subprocess.run([*ssh, alias, "bash -s"], input=script, text=True)
+    if result.returncode:
+        raise FleetError(HOST_FAILED, f"{what} failed on the host")
+
+
+def run_job(ssh, alias, repo, sha, command):
+    # The rename is atomic, so two first jobs cannot see a half-made repository.
+    on_host(ssh, alias, f"""set -e; mkdir -p "$HOME/fleet/.jobs"; cd "$HOME/fleet"
+if [ ! -d {repo}/.git ]; then
+  new=$(mktemp -d .new.XXXXXX); git init -q "$new"
+  perl -e 'rename $ARGV[0], $ARGV[1]' "$new" {repo}; rm -rf "$new"; [ -d {repo}/.git ]
+fi
+""", "checkout setup")
+    job = f"{repo}-{sha[:12]}-{os.getpid()}"
+    push = subprocess.run(["git", "push", "-q", "-f", f"{alias}:fleet/{repo}", f"{sha}:refs/fleet/{job}"],
+                          env={**os.environ, "GIT_SSH_COMMAND": shlex.join(ssh)})
+    if push.returncode:
+        raise FleetError(HOST_FAILED, "sending the commit failed")
+    script = JOB.format(repo=repo, sha=sha, job=job, command=shlex.quote(command))
+    files = {f"{job}.sh": script, f"{job}.pl": RUNNER}
+    on_host(ssh, alias, 'cd "$HOME/fleet/.jobs" || exit\n' + "".join(
+        f"printf %s {base64.b64encode(text.encode()).decode()} | base64 -d > {name} || exit\n"
+        for name, text in files.items()), "job setup")
+    # Our end of this pipe stays open for the whole job; closing it stops the job.
+    remote = subprocess.Popen([*ssh, alias, f"perl fleet/.jobs/{job}.pl {job}"], stdin=subprocess.PIPE)
+    try:
+        code = remote.wait()
+    finally:
+        remote.stdin.close()
+        remote.wait()
+    if code in (HOST_FAILED, 255):
+        raise FleetError(HOST_FAILED, "the host failed or the connection dropped; no result")
+    return code
+
+
+def github_repo():
+    result = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True)
+    match = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", result.stdout.strip())
+    return match and match[1]
+
+
+def post_status(repo, sha, name, passed):
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repo}/statuses/{sha}", "--silent",
+         "-f", f"state={'success' if passed else 'failure'}", "-f", f"context=fleet/{name}",
+         "-f", f"description={'Passed' if passed else 'Failed'} on a fleet host"],
+        capture_output=True, text=True)
+    if result.returncode:
+        log(f"status not posted (is the commit on GitHub?): {result.stderr.strip()}")
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("host", help="base alias, such as fuckingm1 or oracle; the route is chosen for you")
+    parser.add_argument("--name", default="checks", help="status context: fleet/<name>")
+    parser.add_argument("--sha", default="HEAD", help="commit to run (default: HEAD)")
+    parser.add_argument("--no-status", action="store_true", help="do not post a GitHub commit status")
+    parser.add_argument("command", nargs="+", help="after --: one shell string, or a command and its arguments")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[A-Za-z0-9][\w.-]*", args.host):
+        parser.error("invalid host")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+    try:
+        sha = git("rev-parse", "--verify", f"{args.sha}^{{commit}}")
+        if git("status", "--porcelain"):
+            log(f"uncommitted edits are not included; running {sha[:12]}")
+        github = github_repo()
+        common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+        name = github.split("/")[1] if github else (common.parent if common.name == ".git" else common).name
+        repo = re.sub(r"[^\w.-]", "-", name).lstrip(".-") or "repo"
+        command = args.command[0] if len(args.command) == 1 else shlex.join(args.command)
+        alias, ssh = connect(args.host)
+        code = run_job(ssh, alias, repo, sha, command)
+    except FleetError as error:
+        log(error)
+        return error.code
+    log(f"{'passed' if code == 0 else f'failed with exit {code}'} for {sha[:12]}")
+    if github and not args.no_status:
+        post_status(github, sha, args.name, code == 0)
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

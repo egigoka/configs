@@ -88,7 +88,8 @@ Full confidence means all of these are true on the latest commit:
 
 - Your proof covers every change in the diff.
 - Diff-only Cold Read matched intent with no unexpected behavior drift or weakened test assertions.
-- Required checks are green.
+- Required checks are green, and `fleet/*` runs of the repo's CI jobs are green on
+  the head commit (see `fleet`). GitHub CI stands in only when no machine is up.
 - Review bots (including CodeRabbit on public repos) have finished on the latest head (a skipped or failed CodeRabbit check is not a review: request one, see `babysit-pr`), and each finding is fixed or dismissed with a written reason and resolved thread.
 - No human review still requests changes.
 - The branch is up to date with the default branch, and GitHub reports it as

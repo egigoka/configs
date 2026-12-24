@@ -20,7 +20,8 @@ Read it before connecting; this file names SSH aliases only.
 - Login shells are fish. Pipe scripts into `bash -s` and keep them ASCII:
   `ssh ... <alias> 'bash -s' < script.sh`.
 - Each host has variants by network: `<name>t` is Tailscale, `<name>w` is
-  WireGuard, `<name>local` is the home LAN. Try `t` first when away from home.
+  WireGuard, `<name>` or `<name>local` is the direct or home LAN route. Try
+  the direct route first. Use Tailscale only when that fails.
 - A host that times out or reports "No route to host" is offline. Report it
   and skip it; do not retry in a loop.
 
@@ -73,6 +74,31 @@ Verify with `opencode --version; codex --version; claude --version; which openco
 - iPhone "17" and Apple Watch: physical devices. Check with
   `xcrun devicectl list devices`. Use them only when the user asks for an
   install on that device. "unavailable" means locked or out of range; skip.
+
+## Builds and tests: fleet instead of GitHub CI
+
+GitHub CI is slow. Run builds and tests on the fleet, and gate on that result.
+
+```
+~/configs/opencode-macos/skills/fleet/scripts/fleet-run <host> --name <context> -- '<command>'
+```
+
+`fleet-run` sends the committed `HEAD` to the host, runs the command in a clean
+checkout (ignored caches stay), and posts the commit status `fleet/<context>`.
+Take the commands from the repo's CI workflow, and use one context per CI job.
+It runs one job per host and waits for its turn. Run it in the background.
+
+- Pass the base name, such as `fuckingm1`. The script tries the LAN or direct
+  route first, then Tailscale.
+- Commit first. Push before the run, or the status has no commit to land on.
+- Run only your own commits. Never run a fork's or a stranger's PR this way.
+- Exit 75 means the host failed and nothing is proven. Run it again.
+- Exit 69 means no route works. Debug Tailscale before you give up:
+  1. `tailscale status`: is this Mac logged in, and is the host online?
+  2. `tailscale ping <host>`: does it answer? `offline` means asleep or off.
+  3. Compare the alias address in `~/.ssh/config` with `tailscale status`.
+  4. If ping works but SSH does not, the key or `sshd` is the problem.
+- Use GitHub CI as the gate only when no suitable machine is up. Say so in the PR.
 
 ## Placing work
 
