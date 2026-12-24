@@ -616,9 +616,13 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 # Tools whose duration is the user's or another agent's time, not tool latency.
 WAIT_TOOLS = re.compile(r"^(?:AskUserQuestion|ExitPlanMode|Agent|Task|Workflow|question|subagent)$|wait|request_secret|request_user_input|delegate_task")
-CODE_CMD_RE = re.compile(r"""\b(?:cmd|command)\s*:\s*(`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""", re.DOTALL)
+CODE_CMD_RE = re.compile(r"""\b(?:cmd|command)["']?\s*:\s*(`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""", re.DOTALL)
 ERROR_LINE_RE = re.compile(r"error|fail|fatal|denied|not found|no such|cannot|unable|timed out|traceback|invalid", re.IGNORECASE)
 CODEX_FAILED_RE = re.compile(r"\AScript failed|^Process exited with code [1-9]", re.MULTILINE)
+# A quoted value with a command substitution does not match, so the group falls back to the variable name.
+SHELL_WORD = r"""(?:'[^']*'|"(?:[^"$`]|\$(?!\())*"|\$\(\([^()]*\)\)|\$\([^()]*\)|[^\s;&()'"`])*"""
+SHELL_PREFIX_RE = re.compile(rf"\s*(?:(?:cd\s+|\w+=){SHELL_WORD}(?:\s*(?:&&|;|\n)\s*|\s+))+")
+SUBCOMMAND_PROGRAMS = frozenset("adb agent-metrics brew bun cargo docker gh git go kubectl launchctl npm pip pnpm swift systemctl uv xcrun yarn".split())
 
 
 def as_text(content: object) -> str:
@@ -673,6 +677,25 @@ def claude_calls(root: Path, cutoff: float):
                                output=as_text(part.get("content")))
 
 
+def codex_result(content: object) -> tuple[bool, str]:
+    """Failure state and the text that explains it. Command output can quote other exit codes."""
+    text = as_text(content)
+    if CODEX_FAILED_RE.search(re.split(r"^Output:", text, maxsplit=1, flags=re.MULTILINE)[0]):
+        return True, text
+    # A script that completed can still hold failed commands: {"exit_code": 1, "output": "..."}, alone or in "value".
+    for part in content if isinstance(content, list) else [content]:
+        for line in as_text([part]).splitlines():
+            try:
+                result = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(result, dict) and isinstance(result.get("value"), dict):
+                result = result["value"]
+            if isinstance(result, dict) and isinstance(result.get("exit_code"), int) and result["exit_code"] and "output" in result:
+                return True, as_text(result["output"])
+    return False, text
+
+
 def codex_calls(root: Path, cutoff: float):
     for path in recent_transcripts(root / "sessions", cutoff) + recent_transcripts(root / "archived_sessions", cutoff):
         pending: dict[str, dict] = {}
@@ -690,8 +713,8 @@ def codex_calls(root: Path, cutoff: float):
                     "cmd": code_command(str(item.get("input") or item.get("arguments") or "")), "ref": f"{path}:{number}",
                 }
             elif kind in ("function_call_output", "custom_tool_call_output") and (call := pending.pop(item.get("call_id"), None)):
-                output = as_text(item.get("output"))
-                yield dict(call, end=iso_seconds(row.get("timestamp")), failed=bool(CODEX_FAILED_RE.search(output)), output=output)
+                failed, output = codex_result(item.get("output"))
+                yield dict(call, end=iso_seconds(row.get("timestamp")), failed=failed, output=output)
 
 
 def opencode_calls(root: Path, cutoff: float):
@@ -730,14 +753,15 @@ def code_command(code: str) -> str:
 
 def command_group(tool: str, cmd: str) -> str:
     """Program and subcommand only. Arguments can hold secrets and split the groups."""
-    cmd = re.sub(r"^\s*(?:cd\s+(?:'[^']*'|\"[^\"]*\"|[^\s;&]+)\s*(?:&&|;|\n)\s*|\w+=(?:'[^']*'|\"[^\"]*\"|[^\s;&]*)(?:\s*(?:&&|;|\n)\s*|\s+))+", "", cmd)
+    prefix = SHELL_PREFIX_RE.match(cmd)
+    cmd = cmd[prefix.end():] if prefix else cmd
     words = cmd.split()
     if not words:
         return tool
     if re.match(r"(?:for|until|while)\b", cmd) and re.search(r"\bsleep\b", cmd):
         return f"{tool}: sleep loop"
     head = re.sub(r"[^\w.+-].*", "", words[0].rsplit("/", 1)[-1])
-    if len(words) > 1 and re.fullmatch(r"[a-z][a-z-]*", words[1]):
+    if head in SUBCOMMAND_PROGRAMS and len(words) > 1 and re.fullmatch(r"[a-z][a-z-]*", words[1]):
         head += " " + words[1]
     return f"{tool}: {head}" if head else tool
 

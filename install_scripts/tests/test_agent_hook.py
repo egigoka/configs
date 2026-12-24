@@ -610,6 +610,39 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertNotIn("hunter2", json.dumps(data))
         self.assertEqual(set(self.history("--repo", "other")["harnesses"]), {"codex"})
 
+    def test_history_command_groups_never_show_arguments(self):
+        metrics = load_script(METRICS)
+        for command, expected in {
+            "echo synthetic-secret": "Bash: echo",
+            "git push hunter2": "Bash: git push",
+            "end=$((SECONDS+90)); until test -f x; do sleep 5; done": "Bash: sleep loop",
+            "TOKEN=$(echo hunter2) curl x": "Bash: curl",
+            'TOKEN="$(echo "hunter2 x")" curl x': "Bash: TOKEN",
+            'cd "/a b" && A=1 B=\'x y\' python3 hunter2': "Bash: python3",
+        }.items():
+            with self.subTest(command=command):
+                self.assertEqual(metrics.command_group("Bash", command), expected)
+
+    def test_history_reads_codex_commands_and_nested_exit_codes(self):
+        metrics = load_script(METRICS)
+        nested = json.dumps({"i": 0, "status": "fulfilled", "value": {"exit_code": 65, "output": "error: broken"}})
+        outputs = {
+            "git status": ("Process exited with code 0\nOutput:\nProcess exited with code 1", False),
+            "make all": ("Wall time: 1\nProcess exited with code 2\nOutput:\nboom", True),
+            "swift test": ([{"type": "input_text", "text": "Script completed\nOutput:\n"}, {"type": "input_text", "text": nested}], True),
+            "python3 a.py": ([{"type": "input_text", "text": "Script completed\nOutput:\n"}, {"type": "input_text", "text": '{"exit_code": 0, "output": "error"}'}], False),
+        }
+        sessions = self.dir / "sessions"
+        sessions.mkdir()
+        rows = []
+        for command, (output, _) in outputs.items():
+            rows.append({"payload": {"type": "function_call", "call_id": command, "name": "exec_command", "arguments": json.dumps({"cmd": command})}})
+            rows.append({"payload": {"type": "function_call_output", "call_id": command, "output": output}})
+        (sessions / "a.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        calls = list(metrics.codex_calls(self.dir, 0))
+        self.assertEqual({c["cmd"]: c["failed"] for c in calls}, {k: v[1] for k, v in outputs.items()})
+        self.assertEqual(metrics.error_signature(calls[2]["output"]), "error: broken")
+
     def test_prune_audit_and_install_git_hook(self):
         skills = self.dir / "skills"
         for name in ("foo-a", "foo-b", "foo-c"):
