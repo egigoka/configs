@@ -618,10 +618,11 @@ def cmd_report(args: argparse.Namespace) -> int:
 WAIT_TOOLS = re.compile(r"^(?:AskUserQuestion|ExitPlanMode|Agent|Task|Workflow|question|subagent)$|wait|request_secret|request_user_input|delegate_task")
 CODE_CMD_RE = re.compile(r"""\b(?:cmd|command)["']?\s*:\s*(`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""", re.DOTALL)
 ERROR_LINE_RE = re.compile(r"error|fail|fatal|denied|not found|no such|cannot|unable|timed out|traceback|invalid", re.IGNORECASE)
-CODEX_FAILED_RE = re.compile(r"\AScript failed|^Process exited with code [1-9]", re.MULTILINE)
-# A quoted value with a command substitution does not match, so the group falls back to the variable name.
-SHELL_WORD = r"""(?:'[^']*'|"(?:[^"$`]|\$(?!\())*"|\$\(\([^()]*\)\)|\$\([^()]*\)|[^\s;&()'"`])*"""
-SHELL_PREFIX_RE = re.compile(rf"\s*(?:(?:cd\s+|\w+=){SHELL_WORD}(?:\s*(?:&&|;|\n)\s*|\s+))+")
+CODEX_EXIT_RE = re.compile(r"^Process exited with code (\d+)", re.MULTILINE)
+# Matches only values it fully understands. Any other value (backslash, nested quote) stops the prefix,
+# so the group shows the variable name and never a piece of the value.
+SHELL_WORD = r"""(?:'[^'\\]*'|"(?:[^"$`\\]|\$(?!\())*"|\$\(\([^()]*\)\)|\$\([^()]*\)|[^\s;&|<>()'"`\\])*"""
+SHELL_PREFIX_RE = re.compile(rf"\s*(?:(?:cd\s+{SHELL_WORD}\s*(?:&&|;|\n)|\w+={SHELL_WORD}(?:\s*(?:&&|;|\n)|\s))\s*)+")
 SUBCOMMAND_PROGRAMS = frozenset("adb agent-metrics brew bun cargo docker gh git go kubectl launchctl npm pip pnpm swift systemctl uv xcrun yarn".split())
 
 
@@ -677,22 +678,35 @@ def claude_calls(root: Path, cutoff: float):
                                output=as_text(part.get("content")))
 
 
+def failed_command(result: object) -> dict | None:
+    """First failed {"exit_code": 1, "output": "..."} in a script result, alone or inside lists and wrappers."""
+    if isinstance(result, list):
+        return next((found for item in result if (found := failed_command(item))), None)
+    if not isinstance(result, dict):
+        return None
+    if isinstance(result.get("exit_code"), int) and "output" in result:
+        return result if result["exit_code"] else None
+    return failed_command(result.get("value")) or failed_command(result.get("result"))
+
+
 def codex_result(content: object) -> tuple[bool, str]:
     """Failure state and the text that explains it. Command output can quote other exit codes."""
     text = as_text(content)
-    if CODEX_FAILED_RE.search(re.split(r"^Output:", text, maxsplit=1, flags=re.MULTILINE)[0]):
+    header = re.split(r"^Output:", text, maxsplit=1, flags=re.MULTILINE)[0]
+    if text.startswith("Script failed"):
         return True, text
-    # A script that completed can still hold failed commands: {"exit_code": 1, "output": "..."}, alone or in "value".
+    if status := CODEX_EXIT_RE.search(header):
+        return int(status.group(1)) != 0, text
+    # A script that completed can still hold failed commands.
     for part in content if isinstance(content, list) else [content]:
-        for line in as_text([part]).splitlines():
+        body = as_text([part])
+        for candidate in (body, *body.splitlines()):
             try:
-                result = json.loads(line)
+                failed = failed_command(json.loads(candidate))
             except ValueError:
                 continue
-            if isinstance(result, dict) and isinstance(result.get("value"), dict):
-                result = result["value"]
-            if isinstance(result, dict) and isinstance(result.get("exit_code"), int) and result["exit_code"] and "output" in result:
-                return True, as_text(result["output"])
+            if failed:
+                return True, as_text(failed["output"])
     return False, text
 
 
@@ -748,20 +762,25 @@ def opencode_calls(root: Path, cutoff: float):
 
 def code_command(code: str) -> str:
     match = CODE_CMD_RE.search(code)
-    return match.group(1)[1:-1] if match else ""
+    if not match:
+        return ""
+    escapes = {"n": "\n", "t": "\t", "r": "\r", "\n": ""}
+    return re.sub(r"\\(u[0-9a-fA-F]{4}|.)", lambda m: chr(int(m[1][1:], 16)) if len(m[1]) > 1 else escapes.get(m[1], m[1]),
+                  match.group(1)[1:-1], flags=re.DOTALL)
 
 
 def command_group(tool: str, cmd: str) -> str:
     """Program and subcommand only. Arguments can hold secrets and split the groups."""
     prefix = SHELL_PREFIX_RE.match(cmd)
     cmd = cmd[prefix.end():] if prefix else cmd
-    words = cmd.split()
+    words = cmd.strip().split("\n")[0].split()
     if not words:
         return tool
     if re.match(r"(?:for|until|while)\b", cmd) and re.search(r"\bsleep\b", cmd):
         return f"{tool}: sleep loop"
-    head = re.sub(r"[^\w.+-].*", "", words[0].rsplit("/", 1)[-1])
-    if head in SUBCOMMAND_PROGRAMS and len(words) > 1 and re.fullmatch(r"[a-z][a-z-]*", words[1]):
+    program = re.match(r"[\w./+~-]+(?=$|[=<>|;&])", words[0])
+    head = program.group().rsplit("/", 1)[-1] if program else ""
+    if program and program.group() == words[0] and head in SUBCOMMAND_PROGRAMS and len(words) > 1 and re.fullmatch(r"[a-z][a-z-]*", words[1]):
         head += " " + words[1]
     return f"{tool}: {head}" if head else tool
 
@@ -776,7 +795,7 @@ def error_signature(output: str) -> str:
     line = next((line for line in lines if ERROR_LINE_RE.search(line)), lines[0] if lines else "(no output)")
     line = re.sub(r"""(['"`])(?:~|\.{1,2})?/[^'"`]*\1""", r"\1<path>\1", line)
     # Directory names can hold spaces. An unquoted file name ends at its first space.
-    line = re.sub(r"(?:~|\.{1,2})?(?:/[\w.@+-]+(?: [\w.@+-]+){0,4}(?=/))+/[\w.@+-]*", "<path>", line)
+    line = re.sub(r"(?:~|\.{1,2})?(?:/[\w.@+-]+(?: [\w.@+-]+)*(?=/))+/[\w.@+-]*", "<path>", line)
     line = re.sub(r"\b[0-9a-f]{7,}(?:-[0-9a-f]+)*\b", "<id>", line)
     return re.sub(r"\d+", "N", line)[:160]
 
@@ -833,7 +852,7 @@ def cmd_history(args: argparse.Namespace) -> int:
     print("\n## Slowest by total time (includes permission prompts)")
     for row in data["slow"]:
         print(f"- {row['total_min']} min | {row['calls']}x | median {row['median_s']}s | max {row['max_s']}s | {row['group']} | {row['ref']}")
-    print("\n## Repeated errors")
+    print("\n## Repeated errors (tool output, can hold secrets)")
     for row in data["repeated_errors"]:
         print(f"- {row['transcripts']} transcripts | {row['calls']}x | {row['group']} | {row['error']} | {row['ref']}")
     return 0
@@ -877,7 +896,7 @@ def main() -> int:
     p_hook.add_argument("repos", nargs="+")
     p_hook.set_defaults(func=cmd_install_git_hook)
 
-    p_hist = sub.add_parser("history", help="Rank slow tool calls and repeated errors in local agent transcripts")
+    p_hist = sub.add_parser("history", help="Rank slow tool calls and repeated errors in local agent transcripts. Error text is tool output and can hold secrets")
     p_hist.add_argument("--days", type=int, default=30)
     p_hist.add_argument("--repo", help="Keep sessions whose working directory contains this text")
     p_hist.add_argument("--top", type=int, default=20)

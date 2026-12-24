@@ -618,6 +618,13 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
             "end=$((SECONDS+90)); until test -f x; do sleep 5; done": "Bash: sleep loop",
             "TOKEN=$(echo hunter2) curl x": "Bash: curl",
             'TOKEN="$(echo "hunter2 x")" curl x': "Bash: TOKEN",
+            "TOKEN=first\\ hunter2 curl x": "Bash: TOKEN",
+            'TOKEN="a\\" hunter2" curl x': "Bash: TOKEN",
+            "TOKEN=$'a\\' hunter2' curl x": "Bash: TOKEN",
+            "echo>/tmp/hunter2": "Bash: echo",
+            "cd /a hunter2": "Bash: cd",
+            "git\nhunter": "Bash: git",
+            "/opt/a\\ hunter2/run": "Bash",
             'cd "/a b" && A=1 B=\'x y\' python3 hunter2': "Bash: python3",
         }.items():
             with self.subTest(command=command):
@@ -628,6 +635,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         for output, expected in {
             "error: /Users/Jane Doe/Client Alpha/file missing": "error: <path> missing",
             "error: '/Users/Jane Doe/Client Alpha/My File' missing": "error: '<path>' missing",
+            "error: /tmp/one two three four five red/file missing": "error: <path> missing",
             "error: ~/a/b not found in /c/d": "error: <path> not found in <path>",
         }.items():
             with self.subTest(output=output):
@@ -645,6 +653,9 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
             "git status": ("Process exited with code 0\nOutput:\nProcess exited with code 1", False),
             "make all": ("Wall time: 1\nProcess exited with code 2\nOutput:\nboom", True),
             "swift test": ([{"type": "input_text", "text": "Script completed\nOutput:\n"}, {"type": "input_text", "text": nested}], True),
+            "cat log": ('Process exited with code 0\nOutput:\n{"exit_code": 1, "output": "example"}', False),
+            "go test": ('Script completed\nOutput:\n[{"value": {"exit_code": 1, "output": "error"}}]', True),
+            "git diff\necho ok": ("Process exited with code 0\nOutput:\n", False),
             "python3 a.py": ([{"type": "input_text", "text": "Script completed\nOutput:\n"}, {"type": "input_text", "text": '{"exit_code": 0, "output": "error"}'}], False),
         }
         sessions = self.dir / "sessions"
@@ -657,6 +668,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         calls = list(metrics.codex_calls(self.dir, 0))
         self.assertEqual({c["cmd"]: c["failed"] for c in calls}, {k: v[1] for k, v in outputs.items()})
         self.assertEqual(metrics.error_signature(calls[2]["output"]), "error: broken")
+        self.assertIn("exec: git diff", {metrics.command_group("exec", c["cmd"]) for c in calls})
 
     def test_prune_audit_and_install_git_hook(self):
         skills = self.dir / "skills"
