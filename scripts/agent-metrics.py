@@ -774,7 +774,9 @@ def error_signature(output: str) -> str:
     if trace is not None:
         lines = [line for line in lines[trace + 1:] if re.match(r"[\w.]+(?:Error|Exception|Exit|Interrupt|Expired)\b", line)] or lines
     line = next((line for line in lines if ERROR_LINE_RE.search(line)), lines[0] if lines else "(no output)")
-    line = re.sub(r"(?:~|\.{1,2})?(?:/[\w.@+-]+){2,}/?", "<path>", line)
+    line = re.sub(r"""(['"`])(?:~|\.{1,2})?/[^'"`]*\1""", r"\1<path>\1", line)
+    # Directory names can hold spaces. An unquoted file name ends at its first space.
+    line = re.sub(r"(?:~|\.{1,2})?(?:/[\w.@+-]+(?: [\w.@+-]+){0,4}(?=/))+/[\w.@+-]*", "<path>", line)
     line = re.sub(r"\b[0-9a-f]{7,}(?:-[0-9a-f]+)*\b", "<id>", line)
     return re.sub(r"\d+", "N", line)[:160]
 
@@ -796,7 +798,7 @@ def summarize_history(calls: list[dict], top: int) -> dict:
             bucket["tool_hours"] += call["seconds"] / 3600
             slow[group].append(call)
     slow_rows = []
-    for group, rows in slow.items():
+    for group, rows in sorted(slow.items(), key=lambda item: -sum(r["seconds"] for r in item[1]))[:top]:
         seconds = [r["seconds"] for r in rows]
         slowest = max(rows, key=lambda r: r["seconds"])
         slow_rows.append({"group": group, "calls": len(rows), "total_min": round(sum(seconds) / 60, 1),
@@ -805,7 +807,7 @@ def summarize_history(calls: list[dict], top: int) -> dict:
                   for (group, signature), rows in errors.items() if len(rows) > 1]
     return {
         "harnesses": {h: dict(b, transcripts=len(b["transcripts"]), tool_hours=round(b["tool_hours"], 1)) for h, b in harnesses.items()},
-        "slow": sorted(slow_rows, key=lambda r: -r["total_min"])[:top],
+        "slow": slow_rows,
         "repeated_errors": sorted(error_rows, key=lambda r: (-r["transcripts"], -r["calls"]))[:top],
     }
 

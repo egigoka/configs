@@ -623,6 +623,21 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
             with self.subTest(command=command):
                 self.assertEqual(metrics.command_group("Bash", command), expected)
 
+    def test_history_error_signatures_mask_paths_with_spaces(self):
+        metrics = load_script(METRICS)
+        for output, expected in {
+            "error: /Users/Jane Doe/Client Alpha/file missing": "error: <path> missing",
+            "error: '/Users/Jane Doe/Client Alpha/My File' missing": "error: '<path>' missing",
+            "error: ~/a/b not found in /c/d": "error: <path> not found in <path>",
+        }.items():
+            with self.subTest(output=output):
+                self.assertEqual(metrics.error_signature(output), expected)
+
+    def test_history_ranks_groups_before_rounding(self):
+        call = {"harness": "claude", "session": "s", "cmd": "", "failed": False, "output": "", "ref": "r", "start": 1.0}
+        calls = [dict(call, tool="Fast", end=1.1), dict(call, tool="Slow", end=3.9)]
+        self.assertEqual([r["group"] for r in load_script(METRICS).summarize_history(calls, 1)["slow"]], ["Slow"])
+
     def test_history_reads_codex_commands_and_nested_exit_codes(self):
         metrics = load_script(METRICS)
         nested = json.dumps({"i": 0, "status": "fulfilled", "value": {"exit_code": 65, "output": "error: broken"}})

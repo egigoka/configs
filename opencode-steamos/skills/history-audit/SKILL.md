@@ -17,6 +17,8 @@ commit, PR or delegate prompt.
 1. Run `agent-metrics history --days 30`. Add `--repo <text>` for one project
    and `--json` for scripts. It reads Claude Code, Codex and OpenCode
    transcripts on this machine. Report any database it skipped.
+   `--repo` matches any part of the working directory, so skip a `ref` whose
+   directory belongs to another project.
 2. Take the top 5 slow groups and the top 5 repeated errors. For each, open the
    `ref` (`file:line`, or `database#session/message/ordinal`) and read the calls
    around it. Read at least 3 occurrences from different transcripts when they
