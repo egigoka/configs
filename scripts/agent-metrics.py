@@ -176,7 +176,7 @@ def fetch_default_branch(repo: Path) -> tuple[str, str]:
     ref = git("symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD").stdout.strip()
     if not ref:
         return "HEAD", f"no default branch found on {remote}, read local HEAD: {error}"
-    return ref, f"fetch of {ref} failed, commits may be missing: {error}" if error else ""
+    return ref, f"could not refresh {ref}, commits may be missing: {error}" if error else ""
 
 
 def summarize_git(repo: Path, days: int, now: int) -> dict:

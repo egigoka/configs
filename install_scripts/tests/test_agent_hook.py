@@ -156,7 +156,7 @@ class AgentHookAndMetricsTests(unittest.TestCase):
         stats = json.loads(self.metrics("report", "--repo", str(local), "--json"))["git"]
         self.assertEqual((stats["ref"], stats["commits"], stats["warning"]), ("upstream/trunk", 3, ""))
         remote.rename(self.dir / "gone")
-        self.assertIn("WARNING: fetch of upstream/trunk failed", self.metrics("report", "--repo", str(local)))
+        self.assertIn("WARNING: could not refresh upstream/trunk", self.metrics("report", "--repo", str(local)))
         self.git(local, "remote", "set-head", "upstream", "--delete")
         self.assertIn("WARNING: no default branch found on upstream", self.metrics("report", "--repo", str(local)))
 

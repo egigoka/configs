@@ -83,8 +83,12 @@ with a written reason when dismissing false positives.
 If the repo has `.macroscope/check-run-agents/*.md`, read those rules before you
 reply to a Macroscope finding. Its findings cite them.
 
-CodeRabbit is advisory. Treat its findings like any other finding, but never
-wait for it and never hold a merge for it.
+CodeRabbit gates public `egigoka` and `Pomodoro-Everywhere` repos. This
+`pr-wait` does not wait for it, so after each push read its check with
+`gh pr checks <pr> --json name,bucket`. A check in bucket `skipping` or `fail` is
+not a review: comment `@coderabbitai review` and wait. Merge without the review
+only when CodeRabbit answers "Review limit reached". If the review is missing
+again for another reason, report that to the user and leave the PR open.
 
 If a review bot leaves feedback you believe is not worth addressing, reply with
 a written reason and resolve the comment. Use the `leaving-pr-comments` skill

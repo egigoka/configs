@@ -86,9 +86,9 @@ reply to a Macroscope finding. Its findings cite them.
 CodeRabbit is enabled on all public `egigoka` and `Pomodoro-Everywhere` repos.
 Wait for CodeRabbit to finish on the latest head before merging public PRs.
 
-A CodeRabbit check in bucket `skipping` or `fail` is not a review. CodeRabbit does not
-review repos with fewer than 10 stars on its own, and every push resets the
-check. After each push, look at it with `gh pr checks <pr> --json name,bucket`.
+A CodeRabbit check in bucket `skipping` or `fail` is not a review. CodeRabbit
+does not review repos with fewer than 10 stars on its own, and every push resets
+the check. After each push, read it with `gh pr checks <pr> --json name,bucket`.
 If it is either, comment `@coderabbitai review` and wait. `pr-wait` exits 1
 when that comment is missing. `watch_pull_request` does not tell you.
 
