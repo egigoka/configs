@@ -1,17 +1,32 @@
 #!/usr/bin/env python3
 
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 HOOK = ROOT / "scripts/agent-hook.py"
 METRICS = ROOT / "scripts/agent-metrics.py"
+PR_WAIT = ROOT / "opencode-macos/skills/babysit-pr/scripts/pr-wait"
 OPENCODE_PLUGIN = ROOT / "opencode-macos/plugins/agent-loop/server.js"
+
+
+def load_script(path):
+    name = path.stem.replace("-", "_") + "_under_test"
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
 
 
 class AgentHookAndMetricsTests(unittest.TestCase):
@@ -63,11 +78,19 @@ class AgentHookAndMetricsTests(unittest.TestCase):
                 self.assertEqual(second, {})
 
     def metrics(self, *args, expected=0):
-        proc = subprocess.run(
-            ["python3", str(METRICS), *args], env=self.env, text=True, capture_output=True, timeout=8
-        )
-        self.assertEqual(proc.returncode, expected, proc.stderr)
-        return proc.stdout
+        """Run agent-metrics in this process. A new interpreter per call is slow."""
+        with (
+            mock.patch.dict(os.environ, self.env),
+            mock.patch.object(sys, "argv", [str(METRICS), *args]),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            try:
+                code = load_script(METRICS).main()
+            except SystemExit as error:
+                code = error.code
+        self.assertEqual(code, expected, err.getvalue())
+        return out.getvalue()
 
     def test_weekly_report_scopes_events_and_benchmarks(self):
         self.metrics_dir.mkdir()
@@ -84,21 +107,58 @@ class AgentHookAndMetricsTests(unittest.TestCase):
         self.assertEqual(data["benchmarks"], rows[:1])
 
     def test_review_results_distinguish_no_findings_from_rejected_findings(self):
-        args = ("log-review", "--repo", str(self.repo), "--reviewer", "claude-opus-5-5")
-        self.metrics("log-bench", "--json", json.dumps({"repo": self.repo.name, "kind": "review"}))
-        self.metrics(*args, "--cold-read", "match", "--raised", "0", "--fixed", "1", expected=2)
-        self.metrics(*args, "--cold-read", "match", "--raised", "0", "--fixed", "0")
-        report = ("report", "--repo-name", self.repo.name, "--json")
+        repo = self.dir / "reviewed"
+        self.init_repo(repo)
+        self.git(repo, "commit", "--no-verify", "--allow-empty", "-q", "-m", "fix")
+        args = ("log-review", "--repo", str(repo), "--reviewer", "claude-opus-5-5")
+        self.metrics("log-bench", "--json", json.dumps({"repo": repo.name, "kind": "review"}))
+        # Every raised blocker needs a real fix commit or a written rejection.
+        for evidence in (["--raised", "0", "--fix-commit", "HEAD"], ["--raised", "1"],
+                         ["--raised", "1", "--fix-commit", "deadbeef"], ["--raised", "1", "--reject", " "],
+                         ["--raised", "1", "--fixed", "1"]):
+            with self.subTest(evidence=evidence):
+                self.metrics(*args, "--cold-read", "match", *evidence, expected=2)
+        self.metrics(*args, "--cold-read", "match", "--raised", "0")
+        report = ("report", "--repo-name", repo.name, "--json")
         summary = json.loads(self.metrics(*report))["reviews"]["claude-opus-5-5"]
         self.assertIsNone(summary["actionable_pct"])
         text = self.metrics(*report[:-1])
         self.assertNotIn("below 40%", text)
         self.assertIn("1 review |", text)
-        self.metrics(*args, "--cold-read", "drift", "--raised", "2", "--fixed", "1")
+        self.metrics(*args, "--cold-read", "drift", "--raised", "2", "--fix-commit", "HEAD", "--reject", "input is validated upstream")
         summary = json.loads(self.metrics(*report))["reviews"]["claude-opus-5-5"]
-        self.assertEqual(summary, {"runs": 2, "drift": 1, "raised": 2, "fixed": 1, "actionable_pct": 50.0})
-        self.metrics(*args, "--cold-read", "match", "--raised", "1", "--fixed", "0")
+        self.assertEqual(summary, {"runs": 2, "drift": 1, "raised": 2, "fixed": 1, "unproven": 0, "actionable_pct": 50.0})
+        self.metrics(*args, "--cold-read", "match", "--raised", "1", "--reject", "no trigger")
         self.assertIn("33.3% (1/3) (below 40%)", self.metrics(*report[:-1]))
+        self.assertNotIn("self-reported", self.metrics(*report[:-1]))
+        old_row = {"repo": repo.name, "kind": "review", "reviewer": "claude-opus-5-5", "cold_read": "match",
+                   "blockers_raised": 1, "blockers_actionable": 1}
+        self.metrics("log-bench", "--json", json.dumps(old_row))
+        self.assertIn("(1 self-reported, no fix commit)", self.metrics(*report[:-1]))
+
+    def test_report_reads_remote_default_branch_not_stale_checkout(self):
+        remote, local = self.dir / "remote", self.dir / "local"
+        self.init_repo(remote)
+
+        def commit(lines):
+            (remote / f"f{lines}.txt").write_text("x\n" * lines)
+            self.git(remote, "add", ".")
+            self.git(remote, "commit", "--no-verify", "-q", "-m", f"add {lines}")
+
+        commit(1)
+        self.git(self.dir, "clone", "-q", "-o", "upstream", str(remote), str(local))
+        commit(50)
+        stats = json.loads(self.metrics("report", "--repo", str(local), "--json"))["git"]
+        self.assertEqual((stats["ref"], stats["commits"], stats["p90_loc"], stats["warning"]), ("upstream/main", 2, 50, ""))
+        # The remote moves its default branch and keeps the old one.
+        self.git(remote, "checkout", "-q", "-b", "trunk")
+        commit(20)
+        stats = json.loads(self.metrics("report", "--repo", str(local), "--json"))["git"]
+        self.assertEqual((stats["ref"], stats["commits"], stats["warning"]), ("upstream/trunk", 3, ""))
+        remote.rename(self.dir / "gone")
+        self.assertIn("WARNING: could not refresh upstream/trunk", self.metrics("report", "--repo", str(local)))
+        self.git(local, "remote", "set-head", "upstream", "--delete")
+        self.assertIn("WARNING: no default branch found on upstream", self.metrics("report", "--repo", str(local)))
 
     def test_git_followups_compare_complete_windows_only(self):
         repo = self.dir / "history"
@@ -205,16 +265,7 @@ class AgentHookAndMetricsTests(unittest.TestCase):
         )
         self.assertEqual(ok_resp, {})
 
-        rep = subprocess.run(
-            ["python3", str(METRICS), "report", "--json"],
-            env=self.env,
-            text=True,
-            capture_output=True,
-            timeout=8,
-            check=False,
-        )
-        self.assertEqual(rep.returncode, 0, rep.stderr)
-        data = json.loads(rep.stdout)
+        data = json.loads(self.metrics("report", "--json"))
         self.assertEqual(data["events"]["claude"]["post_edit_runs"], 2)
         self.assertEqual(data["events"]["claude"]["post_edit_fails"], 1)
 
@@ -260,34 +311,19 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
 
     def test_metrics_diff_check_detects_removed_test_assertions(self):
         git_repo = self.dir / "gitdemo"
-        git_repo.mkdir()
-        subprocess.run(["git", "-C", str(git_repo), "init", "-q"], check=True)
-        subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "t@t.local"], check=True)
-        subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "t"], check=True)
+        self.init_repo(git_repo)
         tfile = git_repo / "app_test.py"
         tfile.write_text("def test_ok():\n    self.assertEqual(1, 1)\n")
         subprocess.run(["git", "-C", str(git_repo), "add", "."], check=True)
         subprocess.run(["git", "-C", str(git_repo), "commit", "--no-verify", "-q", "-m", "init"], check=True)
         tfile.write_text("def test_ok():\n    pass\n")
-        proc = subprocess.run(
-            ["python3", str(METRICS), "diff-check", "--repo", str(git_repo), "--base", "HEAD", "--json"],
-            env=self.env,
-            text=True,
-            capture_output=True,
-            timeout=8,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        res = json.loads(proc.stdout)
+        res = json.loads(self.metrics("diff-check", "--repo", str(git_repo), "--base", "HEAD", "--json"))
         self.assertEqual(res["removed_test_assertions"], 1)
         self.assertTrue(any("TEST_ASSERT_REMOVED" in w for w in res["warnings"]))
 
     def test_opencode_codemode_execute_triggers_post_edit_check_on_recent_git_files(self):
         git_repo = self.dir / "ocgit"
-        git_repo.mkdir()
-        subprocess.run(["git", "-C", str(git_repo), "init", "-q"], check=True)
-        subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "t@t.local"], check=True)
-        subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "t"], check=True)
+        self.init_repo(git_repo)
         (git_repo / "app.py").write_text("x = 1\n")
         subprocess.run(["git", "-C", str(git_repo), "add", "."], check=True)
         subprocess.run(["git", "-C", str(git_repo), "commit", "--no-verify", "-q", "-m", "init"], check=True)
@@ -311,8 +347,9 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
     def init_repo(self, repo):
         repo.mkdir(parents=True)
         self.git(repo, "init", "-q", "-b", "main")
-        self.git(repo, "config", "user.email", "t@t.local")
-        self.git(repo, "config", "user.name", "t")
+        # One file write instead of two `git config` processes per repo.
+        with (repo / ".git/config").open("a") as config:
+            config.write("[user]\n\temail = t@t.local\n\tname = t\n")
 
     def test_opencode_execute_in_multi_repo_root_runs_child_repo_post_edit(self):
         workspace = self.dir / "suite"
@@ -390,7 +427,21 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.run_hook("claude", "PostToolUseFailure", {"session_id": "cl-err", "cwd": str(go_only), "tool_name": "LSP", "error": "timeout"}, extra_env=base_env)
         self.assertEqual(self.run_hook("claude", "PreToolUse", {"session_id": "cl-err", "cwd": str(go_only), "tool_name": "Grep", "tool_input": {"pattern": "validateRequest"}}, extra_env=base_env), {})
 
+        # Claude Code defers LSP tools, so only its tip names the load call.
+        self.assertNotIn("ToolSearch", nudges[0])
+        claude_tip = self.run_hook("claude", "PreToolUse", {"session_id": "cl-ok", "cwd": str(self.repo), "tool_name": "Grep", "tool_input": {"pattern": "validateRequest"}}, extra_env=base_env)
+        self.assertIn("`select:LSP`", claude_tip["hookSpecificOutput"]["additionalContext"])
+        tip_flag = "1 LSP tips, 0 LSP calls"
+        self.assertIn(f"codex: {tip_flag}", self.metrics("report", "--repo", str(go_only)))
+
+        # OpenCode hides MCP calls inside `execute`.
+        codes = ("await tools.cclsp.find_references({})", 'await tools["bsl-ls"].definition({})',
+                 'await tools["t3u-1a2b3c4d-cclsp"].find_definition({})', "await tools.shell({command: 'cclsp'})")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda code: self.run_hook("opencode", "PreToolUse", {"sessionID": "oc-lsp", "cwd": str(go_only), "tool": "execute", "input": {"code": code}}, extra_env=base_env), codes))
+
         events = json.loads(self.metrics("report", "--repo", str(go_only), "--json"))["events"]
+        self.assertEqual((events["opencode"]["tool_calls"], events["opencode"]["lsp"]), (4, 3))
         self.assertEqual((events["codex"]["symbol_grep"], events["codex"]["nudges"]), (9, 1))
         self.assertEqual((events["claude"]["lsp_errors"], events["claude"]["nudges"]), (1, 0))
 
@@ -424,36 +475,16 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         (worktree / "b.py").write_text("y = 2\n")
         self.git(worktree, "add", ".")
         self.git(worktree, "commit", "--no-verify", "-q", "-m", "feature work")
-        proc = subprocess.run(
-            ["python3", str(METRICS), "diff-check", "--repo", str(worktree), "--base", "main", "--committed", "--json"],
-            env=self.env, text=True, capture_output=True, timeout=8, check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        res = json.loads(proc.stdout)
+        res = json.loads(self.metrics("diff-check", "--repo", str(worktree), "--base", "main", "--committed", "--json"))
         self.assertEqual(res["removed_test_assertions"], 0)
         self.assertEqual((res["files"], res["total_loc"]), (1, 1))
         self.assertEqual(res["repo"], "apple")
-        logged = subprocess.run(
-            ["python3", str(METRICS), "log-review", "--repo", str(worktree), "--reviewer", "gpt-6.3-astra",
-             "--cold-read", "match", "--raised", "1", "--fixed", "1"],
-            env=self.env, text=True, capture_output=True, timeout=8, check=False,
-        )
-        self.assertEqual(logged.returncode, 0, logged.stderr)
-        report = subprocess.run(
-            ["python3", str(METRICS), "report", "--repo", str(worktree), "--json"],
-            env=self.env, text=True, capture_output=True, timeout=8, check=False,
-        )
-        self.assertEqual(report.returncode, 0, report.stderr)
-        self.assertEqual(json.loads(report.stdout)["reviews"]["gpt-6.3-astra"]["runs"], 1)
+        self.metrics("log-review", "--repo", str(worktree), "--reviewer", "gpt-6.3-astra",
+                     "--cold-read", "match", "--raised", "1", "--fix-commit", "HEAD")
+        self.assertEqual(json.loads(self.metrics("report", "--repo", str(worktree), "--json"))["reviews"]["gpt-6.3-astra"]["runs"], 1)
 
     def test_pr_wait_treats_coderabbit_rate_limit_as_not_waited_on(self):
-        import importlib.machinery
-        import importlib.util
-        path = ROOT / "opencode-macos/skills/babysit-pr/scripts/pr-wait"
-        loader = importlib.machinery.SourceFileLoader("pr_wait_under_test", str(path))
-        spec = importlib.util.spec_from_loader("pr_wait_under_test", loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
+        mod = load_script(PR_WAIT)
         limit = "> [!WARNING]\n> ## Review limit reached\n> You've used all free OSS reviews for now."
         self.assertTrue(mod.BOT_SKIPPED.search(mod.plain(limit)))
         self.assertFalse(mod.BOT_SKIPPED.search(mod.plain("Walkthrough: refactors the timer view.")))
@@ -465,22 +496,66 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertTrue(mod.skip_notice_for_head([{"body": limit + " abc1234"}], "abc1234", "9999"))
         self.assertFalse(mod.skip_notice_for_head([{"body": limit}], "abc1234", "9999"))
 
+    def test_pr_wait_needs_a_coderabbit_review_or_its_limit(self):
+        mod = load_script(PR_WAIT)
+        mod.STATE_DIR = self.dir
+
+        def comment(login, body, at):
+            at = f"2026-12-20T{at}:00Z"
+            return {"id": f"{login}{at}", "url": "u", "author": {"login": login, "__typename": "Bot" if login == "coderabbitai" else "User"},
+                    "body": body, "createdAt": at, "updatedAt": at}
+
+        def check(name, bucket):
+            return {"name": name, "bucket": bucket, "link": "", "description": "", "startedAt": "2026-12-20T11:01:00Z"}
+
+        few_stars = comment("coderabbitai", "Review skipped: fewer than 10 stars.", "11:01")
+        early, late = (comment("dev", "@coderabbitai review", at) for at in ("10:30", "11:30"))
+        quoted = comment("dev", "Do not post `@coderabbitai review` yet.", "11:30")
+        # The head commit is older than both notices, but the check started between them.
+        old_limit, limit = (comment("coderabbitai", "> [!WARNING]\n> ## Review limit reached\n> More text.", at) for at in ("10:59", "11:31"))
+        forged = comment("coderabbit-fan", "Review limit reached", "11:31")
+        other_limit = comment("coderabbitai", "The client retries on `API rate limit exceeded`.\nPreview limit reached is a new state.", "11:31")
+        cases = (
+            ("nobody asked", "skipping", [few_stars], 1),
+            ("asked on an earlier head", "skipping", [few_stars, early], 1),
+            ("only quoted the command", "skipping", [few_stars, quoted], 1),
+            ("limit from an earlier head", "skipping", [old_limit], 1),
+            ("limit notice from a person", "skipping", [few_stars, forged], 1),
+            ("bot mentions another limit", "skipping", [few_stars, other_limit], 1),
+            ("review failed", "fail", [few_stars], 1),
+            ("asked, no answer yet", "skipping", [few_stars, late], None),
+            ("review runs", "pending", [few_stars, late], None),
+            ("limit reached", "skipping", [late, limit], 0),
+            ("reviewed", "pass", [late], 0),
+        )
+        for name, bucket, comments, expected in cases:
+            with self.subTest(name):
+                watcher = mod.Watcher("o/r", 1, "ready", 5)
+                watcher.required, watcher.behind = set(), lambda *_: ""
+                # Greptile passed in every case. It does not replace CodeRabbit.
+                checks = {c["name"]: c for c in (check("ci", "pass"), check("Greptile Review", "pass"), check("CodeRabbit", bucket))}
+                watcher.fetch_checks = lambda: checks
+                watcher.fetch_pr = lambda: {
+                    "url": "u", "state": "OPEN", "headRefOid": "abc1234f", "baseRefName": "main", "mergeStateStatus": "CLEAN",
+                    "commits": {"nodes": [{"commit": {"committedDate": "2026-12-20T10:00:00Z"}}]}, "author": {"login": "dev"}, "viewer": "dev",
+                    "comments": {"nodes": comments}, "reviews": {"nodes": []}, "reviewThreads": {"nodes": []},
+                }
+                code = None
+                with contextlib.redirect_stdout(io.StringIO()):
+                    try:
+                        watcher.poll()
+                        watcher.poll()
+                    except SystemExit as stop:
+                        code = stop.code
+                self.assertEqual(code, expected)
+
     def test_prune_audit_and_install_git_hook(self):
         skills = self.dir / "skills"
         for name in ("foo-a", "foo-b", "foo-c"):
             d = skills / name
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Desc for {name}\n---\n# {name}\n")
-        proc = subprocess.run(
-            ["python3", str(METRICS), "prune-audit", "--skills-dir", str(skills), "--json"],
-            env=self.env,
-            text=True,
-            capture_output=True,
-            timeout=8,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        audit = json.loads(proc.stdout)
+        audit = json.loads(self.metrics("prune-audit", "--skills-dir", str(skills), "--json"))
         self.assertEqual(audit["total_skills"], 3)
         self.assertIn("foo", audit["clusters"])
 

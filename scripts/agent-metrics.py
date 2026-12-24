@@ -152,10 +152,38 @@ def summarize_events(rows: list[dict]) -> dict:
     return summary
 
 
+def fetch_default_branch(repo: Path) -> tuple[str, str]:
+    """Fetch the remote default branch and return its ref, plus a warning if that did
+    not work. Local checkouts lag behind merged PRs. Repos without a remote use HEAD."""
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", str(repo), *args], text=True, capture_output=True, check=False,
+                              timeout=60, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+
+    remotes = git("remote").stdout.split()
+    if not remotes:
+        return "HEAD", ""
+    remote = "origin" if "origin" in remotes else remotes[0]
+    error = ""
+    try:
+        # A remote can change its default branch. `set-head --auto` asks it which one is current.
+        for args in (("fetch", "--quiet", remote), ("remote", "set-head", remote, "--auto")):
+            proc = git(*args)
+            if proc.returncode:
+                error = proc.stderr.strip()
+                break
+    except subprocess.TimeoutExpired:
+        error = "timed out"
+    ref = git("symbolic-ref", "--quiet", "--short", f"refs/remotes/{remote}/HEAD").stdout.strip()
+    if not ref:
+        return "HEAD", f"no default branch found on {remote}, read local HEAD: {error}"
+    return ref, f"could not refresh {ref}, commits may be missing: {error}" if error else ""
+
+
 def summarize_git(repo: Path, days: int, now: int) -> dict:
     period = days * 86400
     window = 48 * 3600
     mature = now - window
+    ref, warning = fetch_default_branch(repo)
     proc = subprocess.run(
         [
             "git",
@@ -167,6 +195,8 @@ def summarize_git(repo: Path, days: int, now: int) -> dict:
             "--no-merges",
             "--format=COMMIT\t%H\t%ct\t%s",
             "--numstat",
+            ref,
+            "--",
         ],
         text=True,
         capture_output=True,
@@ -211,9 +241,11 @@ def summarize_git(repo: Path, days: int, now: int) -> dict:
     locs = [c["added"] + c["deleted"] for c in commits if c["ts"] > now - period]
     return {
         "repo": repo_display_name(repo),
+        "ref": ref,
+        "warning": warning,
         "commits": len(locs),
         "median_loc": round(statistics.median(locs), 1) if locs else 0.0,
-        "p90_loc": sorted(locs)[int(0.9 * (len(locs) - 1))] if locs else 0,
+        "p90_loc": sorted(locs)[(9 * len(locs) + 9) // 10 - 1] if locs else 0,
         "fixup_48h_pending": sum(c["ts"] > mature for c in commits),
         **outcomes(mature),
         "previous": outcomes(mature - period),
@@ -433,13 +465,25 @@ def cmd_log_bench(args: argparse.Namespace) -> int:
 
 
 def cmd_log_review(args: argparse.Namespace) -> int:
-    if not 0 <= args.fixed <= args.raised:
-        print("Expected 0 <= fixed <= raised", file=sys.stderr)
+    repo = Path(args.repo).expanduser().resolve()
+    reasons = [r.strip() for r in args.reject]
+    if len(args.fix_commit) + len(reasons) != args.raised or not all(reasons):
+        print("Each raised blocker needs one --fix-commit SHA or one --reject reason. "
+              "Repeat the SHA when one commit fixes several blockers.", file=sys.stderr)
         return 2
+    commits = []
+    for sha in args.fix_commit:
+        proc = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", "--end-of-options", f"{sha}^{{commit}}"],
+                              text=True, capture_output=True, check=False)
+        if proc.returncode != 0:
+            print(f"--fix-commit {sha} is not a commit in {repo}", file=sys.stderr)
+            return 2
+        commits.append(proc.stdout.strip())
     return append_benchmark({
-        "kind": "review", "repo": repo_display_name(Path(args.repo).expanduser().resolve()),
+        "kind": "review", "repo": repo_display_name(repo),
         "reviewer": args.reviewer, "cold_read": args.cold_read,
-        "blockers_raised": args.raised, "blockers_actionable": args.fixed,
+        "blockers_raised": args.raised, "blockers_actionable": len(commits),
+        "fix_commits": commits, "rejections": reasons,
         "exp": os.environ.get("AGENT_EXPERIMENT_TAG"),
     })
 
@@ -464,11 +508,12 @@ def summarize_reviews(rows: list[dict]) -> dict:
         if not (isinstance(reviewer, str) and reviewer and r.get("cold_read") in ("match", "drift")
                 and type(raised) is int and type(fixed) is int and 0 <= fixed <= raised):
             continue
-        stats = reviews.setdefault(reviewer, {"runs": 0, "drift": 0, "raised": 0, "fixed": 0})
+        stats = reviews.setdefault(reviewer, {"runs": 0, "drift": 0, "raised": 0, "fixed": 0, "unproven": 0})
         stats["runs"] += 1
         stats["drift"] += r["cold_read"] == "drift"
         stats["raised"] += raised
         stats["fixed"] += fixed
+        stats["unproven"] += 0 if "fix_commits" in r else fixed  # rows from before --fix-commit
     for s in reviews.values():
         s["actionable_pct"] = round(100 * s["fixed"] / s["raised"], 1) if s["raised"] else None
     return reviews
@@ -519,14 +564,19 @@ def cmd_report(args: argparse.Namespace) -> int:
                 f"{share} | {s['nudges']} | {s['post_edit_runs']} | "
                 f"{s['post_edit_fails']} | {latency} |"
             )
+        for h, s in event_summary.items():
+            if s["nudges"] and not s["lsp"]:
+                print(f"- {h}: {s['nudges']} LSP tips, 0 LSP calls. Delete the tip if this repeats next week.")
     else:
         print("\nNo hook events recorded for this selection.")
 
     if git_summary and "error" in git_summary:
         print(f"Git outcomes unavailable: {git_summary['error']}", file=sys.stderr)
     elif git_summary:
+        if git_summary["warning"]:
+            print(f"WARNING: {git_summary['warning']}")
         print(
-            f"\n## Git Outcomes ({git_summary['repo']})\n"
+            f"\n## Git Outcomes ({git_summary['repo']}, {git_summary['ref']})\n"
             f"- Commits: {git_summary['commits']} | Median LOC: {git_summary['median_loc']} | "
             f"p90 LOC: {git_summary['p90_loc']}\n"
             f"- Same-file fix/revert within 48h (proxy, {git_summary['fixup_48h_pending']} pending)"
@@ -541,6 +591,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         fixed = rate(s["actionable_pct"], s["fixed"], s["raised"])
         if s["fixed"] * 100 < 40 * s["raised"]:
             fixed += " (below 40%)"
+        if s["unproven"]:
+            fixed += f" ({s['unproven']} self-reported, no fix commit)"
         label = "review" if s["runs"] == 1 else "reviews"
         print(f"- {reviewer}: {s['runs']} {label} | blockers fixed/raised: {fixed} | Cold Read drift: {s['drift']}/{s['runs']}")
 
@@ -590,7 +642,8 @@ def main() -> int:
     p_review.add_argument("--reviewer", required=True)
     p_review.add_argument("--cold-read", choices=("match", "drift"), required=True)
     p_review.add_argument("--raised", type=int, required=True)
-    p_review.add_argument("--fixed", type=int, required=True)
+    p_review.add_argument("--fix-commit", action="append", default=[], metavar="SHA", help="Commit that fixed one blocker. Repeatable")
+    p_review.add_argument("--reject", action="append", default=[], metavar="REASON", help="Why one blocker was wrong. Repeatable")
     p_review.set_defaults(func=cmd_log_review)
 
     p_hook = sub.add_parser("install-git-hook", help="Install agent-pre-push hook into one or more git repos")
