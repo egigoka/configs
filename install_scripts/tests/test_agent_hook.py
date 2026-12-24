@@ -265,16 +265,7 @@ class AgentHookAndMetricsTests(unittest.TestCase):
         )
         self.assertEqual(ok_resp, {})
 
-        rep = subprocess.run(
-            ["python3", str(METRICS), "report", "--json"],
-            env=self.env,
-            text=True,
-            capture_output=True,
-            timeout=8,
-            check=False,
-        )
-        self.assertEqual(rep.returncode, 0, rep.stderr)
-        data = json.loads(rep.stdout)
+        data = json.loads(self.metrics("report", "--json"))
         self.assertEqual(data["events"]["claude"]["post_edit_runs"], 2)
         self.assertEqual(data["events"]["claude"]["post_edit_fails"], 1)
 
@@ -320,34 +311,19 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
 
     def test_metrics_diff_check_detects_removed_test_assertions(self):
         git_repo = self.dir / "gitdemo"
-        git_repo.mkdir()
-        subprocess.run(["git", "-C", str(git_repo), "init", "-q"], check=True)
-        subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "t@t.local"], check=True)
-        subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "t"], check=True)
+        self.init_repo(git_repo)
         tfile = git_repo / "app_test.py"
         tfile.write_text("def test_ok():\n    self.assertEqual(1, 1)\n")
         subprocess.run(["git", "-C", str(git_repo), "add", "."], check=True)
         subprocess.run(["git", "-C", str(git_repo), "commit", "--no-verify", "-q", "-m", "init"], check=True)
         tfile.write_text("def test_ok():\n    pass\n")
-        proc = subprocess.run(
-            ["python3", str(METRICS), "diff-check", "--repo", str(git_repo), "--base", "HEAD", "--json"],
-            env=self.env,
-            text=True,
-            capture_output=True,
-            timeout=8,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        res = json.loads(proc.stdout)
+        res = json.loads(self.metrics("diff-check", "--repo", str(git_repo), "--base", "HEAD", "--json"))
         self.assertEqual(res["removed_test_assertions"], 1)
         self.assertTrue(any("TEST_ASSERT_REMOVED" in w for w in res["warnings"]))
 
     def test_opencode_codemode_execute_triggers_post_edit_check_on_recent_git_files(self):
         git_repo = self.dir / "ocgit"
-        git_repo.mkdir()
-        subprocess.run(["git", "-C", str(git_repo), "init", "-q"], check=True)
-        subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "t@t.local"], check=True)
-        subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "t"], check=True)
+        self.init_repo(git_repo)
         (git_repo / "app.py").write_text("x = 1\n")
         subprocess.run(["git", "-C", str(git_repo), "add", "."], check=True)
         subprocess.run(["git", "-C", str(git_repo), "commit", "--no-verify", "-q", "-m", "init"], check=True)
@@ -371,8 +347,9 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
     def init_repo(self, repo):
         repo.mkdir(parents=True)
         self.git(repo, "init", "-q", "-b", "main")
-        self.git(repo, "config", "user.email", "t@t.local")
-        self.git(repo, "config", "user.name", "t")
+        # One file write instead of two `git config` processes per repo.
+        with (repo / ".git/config").open("a") as config:
+            config.write("[user]\n\temail = t@t.local\n\tname = t\n")
 
     def test_opencode_execute_in_multi_repo_root_runs_child_repo_post_edit(self):
         workspace = self.dir / "suite"
@@ -458,9 +435,10 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertIn(f"codex: {tip_flag}", self.metrics("report", "--repo", str(go_only)))
 
         # OpenCode hides MCP calls inside `execute`.
-        for code in ("await tools.cclsp.find_references({})", 'await tools["bsl-ls"].definition({})',
-                     'await tools["t3u-1a2b3c4d-cclsp"].find_definition({})', "await tools.shell({command: 'cclsp'})"):
-            self.run_hook("opencode", "PreToolUse", {"sessionID": "oc-lsp", "cwd": str(go_only), "tool": "execute", "input": {"code": code}}, extra_env=base_env)
+        codes = ("await tools.cclsp.find_references({})", 'await tools["bsl-ls"].definition({})',
+                 'await tools["t3u-1a2b3c4d-cclsp"].find_definition({})', "await tools.shell({command: 'cclsp'})")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda code: self.run_hook("opencode", "PreToolUse", {"sessionID": "oc-lsp", "cwd": str(go_only), "tool": "execute", "input": {"code": code}}, extra_env=base_env), codes))
 
         events = json.loads(self.metrics("report", "--repo", str(go_only), "--json"))["events"]
         self.assertEqual((events["opencode"]["tool_calls"], events["opencode"]["lsp"]), (4, 3))
@@ -497,27 +475,13 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         (worktree / "b.py").write_text("y = 2\n")
         self.git(worktree, "add", ".")
         self.git(worktree, "commit", "--no-verify", "-q", "-m", "feature work")
-        proc = subprocess.run(
-            ["python3", str(METRICS), "diff-check", "--repo", str(worktree), "--base", "main", "--committed", "--json"],
-            env=self.env, text=True, capture_output=True, timeout=8, check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        res = json.loads(proc.stdout)
+        res = json.loads(self.metrics("diff-check", "--repo", str(worktree), "--base", "main", "--committed", "--json"))
         self.assertEqual(res["removed_test_assertions"], 0)
         self.assertEqual((res["files"], res["total_loc"]), (1, 1))
         self.assertEqual(res["repo"], "apple")
-        logged = subprocess.run(
-            ["python3", str(METRICS), "log-review", "--repo", str(worktree), "--reviewer", "gpt-6.3-astra",
-             "--cold-read", "match", "--raised", "1", "--fix-commit", "HEAD"],
-            env=self.env, text=True, capture_output=True, timeout=8, check=False,
-        )
-        self.assertEqual(logged.returncode, 0, logged.stderr)
-        report = subprocess.run(
-            ["python3", str(METRICS), "report", "--repo", str(worktree), "--json"],
-            env=self.env, text=True, capture_output=True, timeout=8, check=False,
-        )
-        self.assertEqual(report.returncode, 0, report.stderr)
-        self.assertEqual(json.loads(report.stdout)["reviews"]["gpt-6.3-astra"]["runs"], 1)
+        self.metrics("log-review", "--repo", str(worktree), "--reviewer", "gpt-6.3-astra",
+                     "--cold-read", "match", "--raised", "1", "--fix-commit", "HEAD")
+        self.assertEqual(json.loads(self.metrics("report", "--repo", str(worktree), "--json"))["reviews"]["gpt-6.3-astra"]["runs"], 1)
 
     def test_pr_wait_treats_coderabbit_rate_limit_as_not_waited_on(self):
         mod = load_script(PR_WAIT)
@@ -548,9 +512,9 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         early, late = (comment("dev", "@coderabbitai review", at) for at in ("10:30", "11:30"))
         quoted = comment("dev", "Do not post `@coderabbitai review` yet.", "11:30")
         # The head commit is older than both notices, but the check started between them.
-        old_limit, limit = (comment("coderabbitai", "## Review limit reached", at) for at in ("10:59", "11:31"))
+        old_limit, limit = (comment("coderabbitai", "> [!WARNING]\n> ## Review limit reached\n> More text.", at) for at in ("10:59", "11:31"))
         forged = comment("coderabbit-fan", "Review limit reached", "11:31")
-        other_limit = comment("coderabbitai", "The client retries on `API rate limit exceeded`.", "11:31")
+        other_limit = comment("coderabbitai", "The client retries on `API rate limit exceeded`.\nPreview limit reached is a new state.", "11:31")
         cases = (
             ("nobody asked", "skipping", [few_stars], 1),
             ("asked on an earlier head", "skipping", [few_stars, early], 1),
@@ -590,16 +554,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
             d = skills / name
             d.mkdir(parents=True)
             (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Desc for {name}\n---\n# {name}\n")
-        proc = subprocess.run(
-            ["python3", str(METRICS), "prune-audit", "--skills-dir", str(skills), "--json"],
-            env=self.env,
-            text=True,
-            capture_output=True,
-            timeout=8,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        audit = json.loads(proc.stdout)
+        audit = json.loads(self.metrics("prune-audit", "--skills-dir", str(skills), "--json"))
         self.assertEqual(audit["total_skills"], 3)
         self.assertIn("foo", audit["clusters"])
 

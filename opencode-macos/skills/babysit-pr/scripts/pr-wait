@@ -70,7 +70,7 @@ STATE_DIR = Path.home() / ".local" / "state" / "pr-wait"
 BOT_SKIPPED = re.compile(r"review limit reached|rate limit(ed)? exceeded|review skipped|reviews? (are )?paused", re.IGNORECASE)
 # CodeRabbit skips the automatic review of public repos with fewer than 10 stars.
 # Its check then ends as SKIPPED until someone asks. Only its limit is a dead end.
-CODERABBIT_LIMIT = re.compile(r"review limit reached", re.IGNORECASE)
+CODERABBIT_LIMIT = re.compile(r"^[>#\s]*review limit reached\s*$", re.IGNORECASE | re.MULTILINE)
 CODERABBIT_REQUEST = re.compile(r"^\s*@coderabbitai\s+(full\s+)?review\b", re.IGNORECASE | re.MULTILINE)
 # A state file older than this describes an old session. Start a fresh baseline
 # instead of replaying hours of comments as new events.
