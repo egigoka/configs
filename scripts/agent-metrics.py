@@ -623,7 +623,28 @@ CODEX_EXIT_RE = re.compile(r"^Process exited with code (\d+)", re.MULTILINE)
 # so the group shows the variable name and never a piece of the value.
 SHELL_WORD = r"""(?:'[^'\\]*'|"(?:[^"$`\\]|\$(?!\())*"|\$\(\([^()]*\)\)|\$\([^()]*\)|[^\s;&|<>()'"`\\])*"""
 SHELL_PREFIX_RE = re.compile(rf"\s*(?:(?:cd\s+{SHELL_WORD}\s*(?:&&|;|\n)|\w+={SHELL_WORD}(?:\s*(?:&&|;|\n)|\s))\s*)+")
-SUBCOMMAND_PROGRAMS = frozenset("adb agent-metrics brew bun cargo docker gh git go kubectl launchctl npm pip pnpm swift systemctl uv xcrun yarn".split())
+JS_COMMANDS = "add build ci exec install publish remove run test update"
+# Exact pairs. Any other second word can be an argument, so it stays hidden.
+SUBCOMMANDS = {program: frozenset(names.split()) for program, names in {
+    "adb": "devices install logcat pull push shell uninstall",
+    "brew": "bundle cleanup info install list outdated search uninstall update upgrade",
+    "bun": JS_COMMANDS,
+    "cargo": "add bench build check clean clippy fetch fmt install run test update",
+    "docker": "build compose exec images inspect logs ps pull push rm run start stop",
+    "gh": "api auth issue pr release repo run search workflow",
+    "git": "add am apply bisect blame branch checkout cherry-pick clean clone commit config describe diff fetch for-each-ref "
+           "grep init log ls-files ls-remote ls-tree merge merge-base mv pull push rebase remote reset restore rev-list rev-parse "
+           "revert rm show show-ref stash status submodule switch tag worktree",
+    "go": "build clean env fmt generate get install list mod run test tool version vet",
+    "kubectl": "apply delete describe exec get logs rollout",
+    "launchctl": "bootout bootstrap kickstart list load print unload",
+    "npm": JS_COMMANDS, "pnpm": JS_COMMANDS, "yarn": JS_COMMANDS,
+    "pip": "download freeze install list show uninstall",
+    "swift": "build format package run test",
+    "systemctl": "daemon-reload disable enable reload restart start status stop",
+    "uv": "add build lock pip python remove run sync tool venv",
+    "xcrun": "devicectl notarytool simctl stapler swift xcodebuild xcresulttool xctrace",
+}.items()}
 
 
 def as_text(content: object) -> str:
@@ -780,7 +801,7 @@ def command_group(tool: str, cmd: str) -> str:
         return f"{tool}: sleep loop"
     program = re.match(r"[\w./+~-]+(?=$|[=<>|;&])", words[0])
     head = program.group().rsplit("/", 1)[-1] if program else ""
-    if program and program.group() == words[0] and head in SUBCOMMAND_PROGRAMS and len(words) > 1 and re.fullmatch(r"[a-z][a-z-]*", words[1]):
+    if program and program.group() == words[0] and len(words) > 1 and words[1] in SUBCOMMANDS.get(head, ()):
         head += " " + words[1]
     return f"{tool}: {head}" if head else tool
 

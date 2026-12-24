@@ -615,6 +615,8 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         for command, expected in {
             "echo synthetic-secret": "Bash: echo",
             "git push hunter2": "Bash: git push",
+            "xcrun secretword": "Bash: xcrun",
+            "yarn secretword": "Bash: yarn",
             "end=$((SECONDS+90)); until test -f x; do sleep 5; done": "Bash: sleep loop",
             "TOKEN=$(echo hunter2) curl x": "Bash: curl",
             'TOKEN="$(echo "hunter2 x")" curl x': "Bash: TOKEN",
