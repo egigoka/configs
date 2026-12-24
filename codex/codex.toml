@@ -139,12 +139,6 @@ trusted_hash = "sha256:0fdf32177f055220338840ae07e2e1d685fc2faf46e7e45996722933d
 [hooks.state."/Users/egigoka/.codex-2/hooks.json:user_prompt_submit:0:0"]
 trusted_hash = "sha256:ea3e6ec9d07c882a972f5b12f7944f1b59c795edbdec74234e9a5b98883c0669"
 
-[mcp_servers.rea]
-command = "rea"
-args = [ "mcp" ]
-startup_timeout_sec = 30
-tool_timeout_sec = 450
-
 [mcp_servers.cclsp]
 command = "cclsp-mcp"
 args = []
@@ -154,3 +148,9 @@ startup_timeout_sec = 30
 command = "bsl-language-server"
 args = ["mcp"]
 startup_timeout_sec = 30
+
+[mcp_servers.rea]
+command = "rea"
+args = ["mcp"]
+startup_timeout_sec = 30
+tool_timeout_sec = 450
