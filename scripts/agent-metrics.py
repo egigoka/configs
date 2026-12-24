@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import datetime
 import json
 import os
 import re
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -612,6 +614,205 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+# Tools whose duration is the user's or another agent's time, not tool latency.
+WAIT_TOOLS = re.compile(r"^(?:AskUserQuestion|ExitPlanMode|Agent|Task|Workflow|question|subagent)$|wait|request_secret|request_user_input|delegate_task")
+CODE_CMD_RE = re.compile(r"""\b(?:cmd|command)\s*:\s*(`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')""", re.DOTALL)
+ERROR_LINE_RE = re.compile(r"error|fail|fatal|denied|not found|no such|cannot|unable|timed out|traceback|invalid", re.IGNORECASE)
+CODEX_FAILED_RE = re.compile(r"\AScript failed|^Process exited with code [1-9]", re.MULTILINE)
+
+
+def as_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(c.get("text") or "") if isinstance(c, dict) else str(c) for c in content)
+    return "" if content is None else json.dumps(content, ensure_ascii=False)
+
+
+def iso_seconds(raw: object) -> float | None:
+    try:
+        return datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def iter_jsonl(path: Path):
+    """Stream rows with their line numbers. Transcripts can be hundreds of megabytes."""
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        for number, line in enumerate(handle, 1):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                yield number, row
+
+
+def recent_transcripts(root: Path, cutoff: float) -> list[Path]:
+    return [p for p in sorted(root.rglob("*.jsonl")) if p.stat().st_mtime >= cutoff]
+
+
+def claude_calls(root: Path, cutoff: float):
+    for path in recent_transcripts(root, cutoff):
+        pending: dict[str, dict] = {}
+        for number, row in iter_jsonl(path):
+            message = row.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            for part in content if isinstance(content, list) else []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "tool_use":
+                    args = part.get("input") if isinstance(part.get("input"), dict) else {}
+                    pending[part.get("id")] = {
+                        "id": part.get("id"), "harness": "claude", "session": path.stem,
+                        "cwd": row.get("cwd") or "", "start": iso_seconds(row.get("timestamp")),
+                        "tool": part.get("name") or "", "cmd": str(args.get("command") or ""), "ref": f"{path}:{number}",
+                    }
+                elif part.get("type") == "tool_result" and (call := pending.pop(part.get("tool_use_id"), None)):
+                    yield dict(call, end=iso_seconds(row.get("timestamp")), failed=bool(part.get("is_error")),
+                               output=as_text(part.get("content")))
+
+
+def codex_calls(root: Path, cutoff: float):
+    for path in recent_transcripts(root / "sessions", cutoff) + recent_transcripts(root / "archived_sessions", cutoff):
+        pending: dict[str, dict] = {}
+        cwd = ""
+        for number, row in iter_jsonl(path):
+            item = row.get("payload")
+            if not isinstance(item, dict):
+                continue
+            cwd = item.get("cwd") or cwd
+            kind = item.get("type")
+            if kind in ("function_call", "custom_tool_call"):
+                pending[item.get("call_id")] = {
+                    "id": item.get("call_id"), "harness": "codex", "session": path.stem, "cwd": cwd,
+                    "start": iso_seconds(row.get("timestamp")), "tool": item.get("name") or "",
+                    "cmd": code_command(str(item.get("input") or item.get("arguments") or "")), "ref": f"{path}:{number}",
+                }
+            elif kind in ("function_call_output", "custom_tool_call_output") and (call := pending.pop(item.get("call_id"), None)):
+                output = as_text(item.get("output"))
+                yield dict(call, end=iso_seconds(row.get("timestamp")), failed=bool(CODEX_FAILED_RE.search(output)), output=output)
+
+
+def opencode_calls(root: Path, cutoff: float):
+    for path in sorted(root.glob("opencode*.db")):
+        try:
+            with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+                rows = db.execute(
+                    "SELECT p.session_id, p.message_id, p.ordinal, p.data, s.directory FROM session_part p"
+                    " JOIN session_v2 s ON s.id = p.session_id WHERE p.type = 'tool' AND p.time_created >= ?",
+                    (cutoff * 1000,),
+                ).fetchall()
+        except sqlite3.Error as error:
+            # Databases from before the session_part table have no rows this reader understands.
+            print(f"agent-metrics: skipped {path}: {error}", file=sys.stderr)
+            continue
+        for session, message, ordinal, data, cwd in rows:
+            part = json.loads(data)
+            state, clock = part.get("state") or {}, part.get("time") or {}
+            args = state.get("input") if isinstance(state.get("input"), dict) else {}
+            nested = [c for c in (state.get("metadata") or {}).get("toolCalls") or [] if isinstance(c, dict)]
+            start, end = clock.get("ran") or clock.get("created"), clock.get("completed")
+            yield {
+                "id": part.get("id"), "harness": "opencode", "session": session, "cwd": cwd or "",
+                "tool": part.get("name") or "", "cmd": str(args.get("command") or "") or code_command(str(args.get("code") or "")),
+                "start": start / 1000 if start else None, "end": end / 1000 if end else None,
+                "failed": state.get("status") == "error" or any(c.get("status") == "error" for c in nested),
+                "output": as_text(state.get("content")) or as_text(state.get("error")),
+                "ref": f"{path}#{session}/{message}/{ordinal}",
+            }
+
+
+def code_command(code: str) -> str:
+    match = CODE_CMD_RE.search(code)
+    return match.group(1)[1:-1] if match else ""
+
+
+def command_group(tool: str, cmd: str) -> str:
+    """Program and subcommand only. Arguments can hold secrets and split the groups."""
+    cmd = re.sub(r"^\s*(?:cd\s+(?:'[^']*'|\"[^\"]*\"|[^\s;&]+)\s*(?:&&|;|\n)\s*|\w+=(?:'[^']*'|\"[^\"]*\"|[^\s;&]*)(?:\s*(?:&&|;|\n)\s*|\s+))+", "", cmd)
+    words = cmd.split()
+    if not words:
+        return tool
+    if re.match(r"(?:for|until|while)\b", cmd) and re.search(r"\bsleep\b", cmd):
+        return f"{tool}: sleep loop"
+    head = re.sub(r"[^\w.+-].*", "", words[0].rsplit("/", 1)[-1])
+    if len(words) > 1 and re.fullmatch(r"[a-z][a-z-]*", words[1]):
+        head += " " + words[1]
+    return f"{tool}: {head}" if head else tool
+
+
+def error_signature(output: str) -> str:
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    lines = [line for line in lines if not re.match(r"(?:Exit code \d+|Script (?:failed|completed|error:)|Wall time|Output:)", line)] or lines
+    # A Python traceback names its exception on the last unindented line.
+    trace = next((i for i, line in enumerate(lines) if line.startswith("Traceback ")), None)
+    if trace is not None:
+        lines = [line for line in lines[trace + 1:] if re.match(r"[\w.]+(?:Error|Exception|Exit|Interrupt|Expired)\b", line)] or lines
+    line = next((line for line in lines if ERROR_LINE_RE.search(line)), lines[0] if lines else "(no output)")
+    line = re.sub(r"(?:~|\.{1,2})?(?:/[\w.@+-]+){2,}/?", "<path>", line)
+    line = re.sub(r"\b[0-9a-f]{7,}(?:-[0-9a-f]+)*\b", "<id>", line)
+    return re.sub(r"\d+", "N", line)[:160]
+
+
+def summarize_history(calls: list[dict], top: int) -> dict:
+    harnesses: dict[str, dict] = {}
+    slow: dict[str, list[dict]] = collections.defaultdict(list)
+    errors: dict[tuple[str, str], list[dict]] = collections.defaultdict(list)
+    for call in calls:
+        group = command_group(call["tool"], call["cmd"])
+        bucket = harnesses.setdefault(call["harness"], {"transcripts": set(), "calls": 0, "failed": 0, "tool_hours": 0.0})
+        bucket["transcripts"].add(call["session"])
+        bucket["calls"] += 1
+        if call["failed"]:
+            bucket["failed"] += 1
+            errors[group, error_signature(call["output"])].append(call)
+        if call["start"] and call["end"] and not WAIT_TOOLS.search(call["tool"]):
+            call["seconds"] = max(0.0, call["end"] - call["start"])
+            bucket["tool_hours"] += call["seconds"] / 3600
+            slow[group].append(call)
+    slow_rows = []
+    for group, rows in slow.items():
+        seconds = [r["seconds"] for r in rows]
+        slowest = max(rows, key=lambda r: r["seconds"])
+        slow_rows.append({"group": group, "calls": len(rows), "total_min": round(sum(seconds) / 60, 1),
+                          "median_s": round(statistics.median(seconds), 1), "max_s": round(slowest["seconds"], 1), "ref": slowest["ref"]})
+    error_rows = [{"group": group, "error": signature, "calls": len(rows), "transcripts": len({r["session"] for r in rows}), "ref": rows[-1]["ref"]}
+                  for (group, signature), rows in errors.items() if len(rows) > 1]
+    return {
+        "harnesses": {h: dict(b, transcripts=len(b["transcripts"]), tool_hours=round(b["tool_hours"], 1)) for h, b in harnesses.items()},
+        "slow": sorted(slow_rows, key=lambda r: -r["total_min"])[:top],
+        "repeated_errors": sorted(error_rows, key=lambda r: (-r["transcripts"], -r["calls"]))[:top],
+    }
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    cutoff = datetime.datetime.now().timestamp() - args.days * 86400
+    home = Path.home()
+    sources = (
+        claude_calls(Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects", cutoff),
+        codex_calls(Path(os.environ.get("CODEX_HOME") or home / ".codex"), cutoff),
+        opencode_calls(Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share") / "opencode", cutoff),
+    )
+    # A resumed session copies earlier calls into its new transcript.
+    unique = {(c["harness"], c["id"]): c for source in sources for c in source if (c["start"] or 0) >= cutoff}
+    calls = [c for c in unique.values() if not args.repo or args.repo in c["cwd"]]
+    data = summarize_history(calls, args.top)
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    print(f"# Agent history (last {args.days}d{', ' + args.repo if args.repo else ''})\n")
+    for name, row in sorted(data["harnesses"].items()):
+        print(f"- {name}: {row['transcripts']} transcripts, {row['calls']} calls, {row['failed']} failed, {row['tool_hours']} tool hours")
+    print("\n## Slowest by total time (includes permission prompts)")
+    for row in data["slow"]:
+        print(f"- {row['total_min']} min | {row['calls']}x | median {row['median_s']}s | max {row['max_s']}s | {row['group']} | {row['ref']}")
+    print("\n## Repeated errors")
+    for row in data["repeated_errors"]:
+        print(f"- {row['transcripts']} transcripts | {row['calls']}x | {row['group']} | {row['error']} | {row['ref']}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="agent-metrics")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -649,6 +850,13 @@ def main() -> int:
     p_hook = sub.add_parser("install-git-hook", help="Install agent-pre-push hook into one or more git repos")
     p_hook.add_argument("repos", nargs="+")
     p_hook.set_defaults(func=cmd_install_git_hook)
+
+    p_hist = sub.add_parser("history", help="Rank slow tool calls and repeated errors in local agent transcripts")
+    p_hist.add_argument("--days", type=int, default=30)
+    p_hist.add_argument("--repo", help="Keep sessions whose working directory contains this text")
+    p_hist.add_argument("--top", type=int, default=20)
+    p_hist.add_argument("--json", action="store_true")
+    p_hist.set_defaults(func=cmd_history)
 
     p_prune = sub.add_parser("prune-audit", help="Audit skill count, prompt token overhead, and overlapping clusters")
     p_prune.add_argument("--skills-dir", default=str(Path.home() / "configs/opencode-macos/skills"))
