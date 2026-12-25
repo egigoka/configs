@@ -122,9 +122,18 @@ enabled = true
 trusted_hash = "sha256:3febfc10ba45d8b3b95d8660f0274581251c2b5b181bf16de3eff014217a84df"
 enabled = false
 
+[hooks.state."/Users/egigoka/.codex/hooks.json:pre_tool_use:1:0"]
+trusted_hash = "sha256:77b053ac1415fac62282327bcc49324e2829738dbf9bd2c3d9100ce831a70d8b"
+
 [hooks.state."/Users/egigoka/.codex/hooks.json:post_tool_use:0:0"]
 trusted_hash = "sha256:0fdf32177f055220338840ae07e2e1d685fc2faf46e7e45996722933d91a08aa"
 enabled = false
+
+[hooks.state."/Users/egigoka/.codex/hooks.json:post_tool_use:1:0"]
+trusted_hash = "sha256:b49e8209cb998f19db290207a432c3b0c21d36657a55c516a1015f607810a125"
+
+[hooks.state."/Users/egigoka/.codex/hooks.json:session_start:0:0"]
+trusted_hash = "sha256:d00e080c9208480b85013bdba746e24e7d268f75c4d962da39d6ec6ed607431e"
 
 [hooks.state."/Users/egigoka/.codex/hooks.json:user_prompt_submit:0:0"]
 trusted_hash = "sha256:ea3e6ec9d07c882a972f5b12f7944f1b59c795edbdec74234e9a5b98883c0669"
@@ -133,8 +142,17 @@ enabled = false
 [hooks.state."/Users/egigoka/.codex-2/hooks.json:pre_tool_use:0:0"]
 trusted_hash = "sha256:3febfc10ba45d8b3b95d8660f0274581251c2b5b181bf16de3eff014217a84df"
 
+[hooks.state."/Users/egigoka/.codex-2/hooks.json:pre_tool_use:1:0"]
+trusted_hash = "sha256:77b053ac1415fac62282327bcc49324e2829738dbf9bd2c3d9100ce831a70d8b"
+
 [hooks.state."/Users/egigoka/.codex-2/hooks.json:post_tool_use:0:0"]
 trusted_hash = "sha256:0fdf32177f055220338840ae07e2e1d685fc2faf46e7e45996722933d91a08aa"
+
+[hooks.state."/Users/egigoka/.codex-2/hooks.json:post_tool_use:1:0"]
+trusted_hash = "sha256:b49e8209cb998f19db290207a432c3b0c21d36657a55c516a1015f607810a125"
+
+[hooks.state."/Users/egigoka/.codex-2/hooks.json:session_start:0:0"]
+trusted_hash = "sha256:d00e080c9208480b85013bdba746e24e7d268f75c4d962da39d6ec6ed607431e"
 
 [hooks.state."/Users/egigoka/.codex-2/hooks.json:user_prompt_submit:0:0"]
 trusted_hash = "sha256:ea3e6ec9d07c882a972f5b12f7944f1b59c795edbdec74234e9a5b98883c0669"

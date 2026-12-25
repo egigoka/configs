@@ -1,6 +1,7 @@
 ---
 name: personality-builder
 description: Create or refine coding personalities from source voice documents while preserving strict coding-agent competence and safety behavior.
+disable-model-invocation: true
 ---
 
 # Personality Builder

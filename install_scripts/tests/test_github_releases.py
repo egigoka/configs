@@ -155,9 +155,8 @@ cp "$HOME/bin/graphify" "$HOME/.local/bin/graphify"
         self.assertEqual(result.returncode, 0, result.stderr)
         trace = self.trace.read_text()
         self.assertIn(
-            "uv tool install --force --python cpython@3.13 graphifyy @ "
-            "https://github.com/Graphify-Labs/graphify/releases/download/"
-            "v0.9.101/graphifyy-0.9.101-py3-none-any.whl", trace,
+            "uv tool install --force --python cpython@3.13 graphifyy==0.9.101",
+            trace,
         )
         self.assertIn("graphify install --platform agents", trace)
         self.assertIn("graphify install --platform hermes", trace)

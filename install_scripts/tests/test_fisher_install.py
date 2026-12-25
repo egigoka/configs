@@ -33,7 +33,7 @@ class FisherInstallTests(unittest.TestCase):
             env=dict(os.environ, HOME=str(self.directory),
                      XDG_CONFIG_HOME=str(self.directory / "xdg"),
                      PATH=extra_path + os.environ["PATH"]),
-            text=True, capture_output=True, timeout=8,
+            text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=8,
         )
 
     def test_identical_unmanaged_file_is_adopted(self):

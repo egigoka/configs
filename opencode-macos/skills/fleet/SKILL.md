@@ -1,6 +1,6 @@
 ---
 name: fleet
-description: Use when work touches the user's other machines - running jobs or tests on remote Linux hosts, installing builds on the server, Steam Deck, Windows PC or Apple devices, updating agent CLIs on a host, or choosing where a heavy job should run.
+description: Use when running jobs/tests on remote fleet hosts, installing builds across the user's devices, updating remote agent CLIs, or placing heavy work.
 ---
 
 # Fleet
