@@ -29,14 +29,19 @@
       envHomeDirectory = builtins.getEnv "HOME";
       username = if envUsername != "" then envUsername else "deck";
       homeDirectory = if envHomeDirectory != "" then envHomeDirectory else "/home/${username}";
+      kemoji = pkgs.callPackage ./kemoji.nix {
+        inherit (pkgs.kdePackages)
+          extra-cmake-modules qtbase qtdeclarative ki18n kirigami;
+      };
       # Built from the egigoka/plasma-keyboard fork. Qt/KF6 deps come from the
       # kdePackages set so they share one Qt; the rest auto-fill from pkgs.
       plasma-keyboard = pkgs.callPackage ./plasma-keyboard.nix {
+        inherit kemoji;
         inherit (pkgs.kdePackages)
           extra-cmake-modules wrapQtAppsHook
-          qtbase qtdeclarative qtsvg qtvirtualkeyboard qtwayland
+          qtbase qtdeclarative qtmultimedia qtsvg qtwayland
           plasma-wayland-protocols
-          kcoreaddons ki18n kcmutils kconfig kglobalaccel kirigami libplasma;
+          kcoreaddons ki18n kcmutils kconfig kglobalaccel kguiaddons kpackage kirigami libplasma;
       };
       helium = helium-browser.packages.${system}.helium;
       homeConfiguration = home-manager.lib.homeManagerConfiguration {

@@ -15,31 +15,39 @@
 , wrapQtAppsHook
 , qtbase
 , qtdeclarative
+, qtmultimedia
 , qtsvg
-, qtvirtualkeyboard
 , qtwayland
 , wayland
 , wayland-protocols
 , plasma-wayland-protocols
+, libxkbcommon
+, libpinyin
+, libchewing
+, libhangul
+, anthy
 , kcoreaddons
 , ki18n
 , kcmutils
 , kconfig
 , kglobalaccel
+, kguiaddons
+, kpackage
 , kirigami
 , libplasma
+, kemoji
 , mesa
 }:
 
 stdenv.mkDerivation (finalAttrs: {
   pname = "plasma-keyboard";
-  version = "6.7.80-unstable-5471085.e14";
+  version = "6.8.80-unstable-c17b054.e15";
 
   src = fetchFromGitHub {
     owner = "egigoka";
     repo = "plasma-keyboard";
-    rev = "54710856790d4cba7fff338fab75801ed46824c9";
-    hash = "sha256-kZB+iyggG3TCINp9M3hz6WHTI8tf6MV/axFqVtgMZ0o=";
+    rev = "c17b0543f1b3ba863e944e8ae5defb984079bea1";
+    hash = "sha256-PRHqK9XCRIXl3pFKKF4E/YuGYvWgHK41iqnC9lMCV6Q=";
   };
 
   nativeBuildInputs = [
@@ -55,30 +63,38 @@ stdenv.mkDerivation (finalAttrs: {
   buildInputs = [
     qtbase
     qtdeclarative
+    qtmultimedia
     qtsvg
-    qtvirtualkeyboard
     qtwayland
     wayland
     wayland-protocols
     plasma-wayland-protocols
+    libxkbcommon
+    libpinyin
+    libchewing
+    libhangul
+    anthy
     kcoreaddons
     ki18n
     kcmutils
     kconfig
     kglobalaccel
+    kguiaddons
+    kpackage
     kirigami
     libplasma # provides PlasmaQuick
+    kemoji
   ];
 
   cmakeFlags = [ "-DPLASMA_KEYBOARD_BUILD_VERSION=${finalAttrs.version}" ];
 
-  # The PlasmaQuick version floor (PROJECT_DEP_VERSION) is just KDE's automated
-  # per-release bump (GIT_SILENT "Update version for new release"). nixpkgs ships
-  # libplasma 6.6.5, which provides the same PlasmaQuick API this links against
-  # (no PlasmaQuick headers are used). Drop the pin so it configures against the
-  # available libplasma.
+  # The PlasmaQuick and KF6 version floors (PROJECT_DEP_VERSION, KF6_MIN_VERSION)
+  # are KDE's automated per-release bumps. nixpkgs-26.05 ships KF6 6.26.0 and
+  # libplasma 6.6.5, which provide the same APIs this builds against. Drop/lower
+  # the pins so it configures cleanly against the available packages.
   postPatch = ''
     substituteInPlace CMakeLists.txt \
+      --replace-fail 'set(KF6_MIN_VERSION "6.30.0")' 'set(KF6_MIN_VERSION "6.26.0")' \
       --replace-fail 'find_package(PlasmaQuick ''${PROJECT_DEP_VERSION} REQUIRED)' 'find_package(PlasmaQuick REQUIRED)'
   '';
 
@@ -93,6 +109,8 @@ stdenv.mkDerivation (finalAttrs: {
 
   # Point libglvnd at Nix Mesa's absolute-path EGL ICD. SteamOS's ICD JSON uses
   # a relative libEGL_mesa.so.0 that Nix's dynamic linker cannot resolve.
+  # Also expose $out/share and kemoji/share on XDG_DATA_DIRS so KWin-launched
+  # plasma-keyboard always locates its layout KPackages, diacritics, and emoji dicts.
   qtWrapperArgs = [
     "--set-default"
     "__EGL_VENDOR_LIBRARY_DIRS"
@@ -100,6 +118,10 @@ stdenv.mkDerivation (finalAttrs: {
     "--set-default"
     "__EGL_VENDOR_LIBRARY_FILENAMES"
     "${mesa}/share/glvnd/egl_vendor.d/50_mesa.json"
+    "--prefix"
+    "XDG_DATA_DIRS"
+    ":"
+    "${placeholder "out"}/share:${kemoji}/share"
   ];
 
   meta = {
