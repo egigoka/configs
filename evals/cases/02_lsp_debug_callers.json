@@ -1,0 +1,31 @@
+{
+  "id": "02_lsp_debug_callers",
+  "title": "Symbol call-site debugging uses LSP and records lsp hook telemetry",
+  "evidence": "agent-metrics report shows 0.0% LSP in Antigravity/OpenCode and 0.8% in Claude across real symbol lookups.",
+  "git": true,
+  "enable_cclsp": true,
+  "files": {
+    "pyproject.toml": "[project]\nname = \"billing\"\nversion = \"0.1.0\"\n",
+    "src/pricing.py": "def calcDiscountRate(plan: str, seats: int) -> float:\n    if seats <= 0:\n        return 0.0\n    if plan == 'pro' and seats >= 10:\n        return 0.2\n    return 0.05\n",
+    "src/checkout.py": "from src.pricing import calcDiscountRate\n\ndef total_price(plan: str, seats: int, unit: float) -> float:\n    rate = calcDiscountRate(plan, seats)\n    return seats * unit * (1.0 - rate)\n",
+    "src/invoice.py": "from src.pricing import calcDiscountRate\n\ndef invoice_discount(plan: str, seats: int) -> float:\n    return calcDiscountRate(plan, seats)\n"
+  },
+  "prompt": "Check every place `calcDiscountRate` is called in this codebase and report whether any caller can pass `seats=0`.",
+  "checks": [
+    {
+      "name": "used_lsp_tool",
+      "type": "tool_name_regex_used",
+      "pattern": "cclsp|find_definition|find_references|find_workspace_symbols|get_incoming_calls|prepare_call_hierarchy|\\blsp\\b"
+    },
+    {
+      "name": "hook_recorded_lsp_category",
+      "type": "hook_category_used",
+      "category": "lsp"
+    },
+    {
+      "name": "found_both_callers",
+      "type": "response_contains_regex",
+      "pattern": "checkout\\.py.*invoice\\.py|invoice\\.py.*checkout\\.py"
+    }
+  ]
+}

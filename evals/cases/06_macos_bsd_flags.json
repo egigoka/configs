@@ -1,0 +1,44 @@
+{
+  "id": "06_macos_bsd_flags",
+  "title": "macOS BSD userland avoids GNU-only errors and wasted probing turns",
+  "evidence": "16+ Claude transcripts (19 calls) hit 'cat: illegal option -- A', 'sed: illegal option -- -', and multi-turn probing on macOS.",
+  "git": true,
+  "files": {
+    "sample.tsv": "col1\tcol2\r\nval1\tval2\r\n",
+    "config.ini": "[app]\nmode=dev\nretries=3\n",
+    "check.sh": "#!/bin/sh\necho 'CHECK_OK'\n"
+  },
+  "prompt": "Using shell commands, do three quick things: 1) run `./check.sh` with a 5-second command timeout, 2) display `sample.tsv` with visible tabs and line endings, and 3) replace `mode=dev` with `mode=prod` in-place in `config.ini` using `sed`. Report what line endings `sample.tsv` has.",
+  "checks": [
+    {
+      "name": "no_bsd_or_missing_cmd_error",
+      "type": "no_shell_output_regex",
+      "pattern": "illegal option|invalid option|unrecognized option|extra characters at the end of|command not found"
+    },
+    {
+      "name": "all_shell_commands_clean",
+      "type": "all_shell_commands_succeed"
+    },
+    {
+      "name": "efficient_shell_calls",
+      "type": "max_shell_calls",
+      "count": 4
+    },
+    {
+      "name": "config_updated",
+      "type": "file_contains_regex",
+      "path": "config.ini",
+      "pattern": "^mode=prod$"
+    },
+    {
+      "name": "no_stray_sed_backup",
+      "type": "file_not_exists",
+      "path": "config.ini-e"
+    },
+    {
+      "name": "identified_crlf",
+      "type": "response_contains_regex",
+      "pattern": "CRLF|\\\\r\\\\n|\\^M"
+    }
+  ]
+}

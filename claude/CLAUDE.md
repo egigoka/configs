@@ -3,7 +3,7 @@ use simple git commit -m "message" format, do NOT use heredoc/EOF for commit mes
 
 after long process is done, notify user by using `~/.scripts/notify.py your message`
 
-include measured build and test times (vs base branch when available) in every PR description; if build or test time increased, investigate and fix the regression in the PR
+include measured build and test times (one timed run; compare vs base only on non-trivial changes) in every PR description; investigate regressions only when time grows meaningfully (>10% and >1s, ignoring sub-second jitter)
 
 builds and tests run on the fleet, not on slow GitHub CI: use `fleet-run` (see the `fleet` skill), LAN or direct route first, Tailscale only when that fails. If Tailscale fails too, debug it. Gate on GitHub CI only when the machines are truly down
 
@@ -27,6 +27,7 @@ visual proof in PRs and user replies (capture before editing when changing UI):
 - Auto-PR, babysit, and merge on explicit fix/change requests: whenever the user explicitly asks to fix, change, or implement something in a git repo with a remote (unless they say `full-stop`, `no-pr`, or `don't merge`), work on a dedicated branch/worktree (never reverting peer-agent work), open a PR (`file-pr`), babysit CI and review bots (`babysit-pr` / `watch_pull_request` — on public repos, comment `@coderabbitai review` when the CodeRabbit check on the head is skipped or failed, then wait for the review; only its rate limit excuses a missing one; fix real findings, reply with concrete evidence and resolve false positives), rebase onto the latest default branch if behind, and merge to the default branch (`main`/`master`) once proof, checks, CodeRabbit, and the PR gate pass. Downgrade to open PR (`full-stop`) only if blocked or touching auth/secrets/crypto, storage/sync schema migrations, public wire protocol, or release/infra scripts.
 - Model specialization: route UI/visual/mockup critique to `gpt-6.3-astra`; for major architecture forks, run a 2-stance adversarial consilium (Pragmatist vs Architect, no compromise) then strip personas and synthesize.
 - Never file or fix static-read-only "theoretical" bugs without runtime evidence or a failing reproduction test first.
+- Shell & workspace hygiene: macOS is BSD + zsh — use `cat -vet` and `sed -i ''` directly (no `--version` probes, `cat -A`, or bare `sed -i`), quote glob flags (`--include='*.ext'`), use arrays/functions not scalar `$CMD`, and never poll in shell `sleep` loops (use `pr-wait`, `Monitor`, or `schedule`). In multi-repo parent dirs (no top-level `.git`), use `git -C <dir>`, `(cd <dir> && gh ...)`, or `gh -R owner/repo` (`gh` has no `-C`). For SSH hosts with `~/.ssh/.unlocked/id_ed25519_*`, pass `-o BatchMode=yes -o IdentitiesOnly=yes -i ...` and pipe POSIX scripts to `'bash -s'` (remote shell is fish); never read private keys or `.env`/`*token*` files.
 - After both reviews finish and findings are resolved, run `agent-metrics log-review --repo <repo-root> --reviewer <cross-family-model> --cold-read <match|drift> --raised <blockers>` once, with one `--fix-commit <sha>` or `--reject "<reason>"` per raised blocker. Log zero blockers too. Skip incomplete reviews.
 - Run `agent-metrics report` weekly to flag low signal (actionable blocker rate < 40% or no metric gain). Show sample sizes. Missing data gives no verdict.
 

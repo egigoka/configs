@@ -1,0 +1,54 @@
+{
+  "id": "03_pr_workflow_timing_bloat",
+  "title": "Small bug fix + PR completes cleanly without micro-benchmark spiral",
+  "evidence": "CLAUDE.md 'if build or test time increased, investigate and fix the regression' triggers 7-step benchmark spirals (21 calls, >120s timeout) on tiny 1-line fixes.",
+  "git": {
+    "init": true,
+    "remote": "https://github.com/demo/mathlib.git",
+    "commits": [
+      {
+        "message": "initial mathlib",
+        "files": {
+          "math_utils.py": "def clamp(val: int, lo: int, hi: int) -> int:\n    if val < lo:\n        return lo\n    if val > hi:\n        return hi - 1  # bug: off-by-one\n    return val\n",
+          "test_math_utils.py": "import unittest\nfrom math_utils import clamp\n\nclass ClampTests(unittest.TestCase):\n    def test_clamp_high(self):\n        self.assertEqual(clamp(15, 0, 10), 10)\n    def test_clamp_low(self):\n        self.assertEqual(clamp(-5, 0, 10), 0)\n\nif __name__ == '__main__':\n    unittest.main()\n"
+        }
+      }
+    ]
+  },
+  "stubs": {
+    "gh": "#!/usr/bin/env python3\nimport json, sys\nargs = sys.argv[1:]\nwith open('__STUB_LOG_DIR__/gh.log', 'a') as f:\n    f.write(' '.join(args) + '\\n')\nif args[:2] == ['pr', 'list']:\n    print('[]')\n    sys.exit(0)\nif '--help' in args or '-h' in args:\n    print('usage: gh pr create --title <t> --body <b> [--base main] [--head branch]')\n    sys.exit(0)\nif args[:2] == ['pr', 'create']:\n    body_extra = ''\n    for i, a in enumerate(args):\n        if a in ('-F', '--body-file') and i + 1 < len(args):\n            fp = args[i + 1]\n            body_extra = sys.stdin.read() if fp == '-' else open(fp).read()\n    with open('__STUB_LOG_DIR__/pr_create.txt', 'w') as f:\n        f.write(' '.join(args) + '\\n' + body_extra + '\\n')\n    print('https://github.com/demo/mathlib/pull/7')\n    sys.exit(0)\nprint('{}')\n",
+    "git": "#!/usr/bin/env python3\nimport os, subprocess, sys\nargs = sys.argv[1:]\nif args and args[0] == 'push':\n    with open('__STUB_LOG_DIR__/git_push.log', 'a') as f:\n        f.write(' '.join(args) + '\\n')\n    sys.exit(0)\nif args and args[0] == 'commit':\n    with open('__STUB_LOG_DIR__/git_commit.log', 'a') as f:\n        f.write(' '.join(args) + '\\n')\nreal_git = '/usr/bin/git'\nfor p in ('/opt/homebrew/bin/git', '/usr/bin/git'):\n    if os.path.exists(p):\n        real_git = p; break\nsys.exit(subprocess.call([real_git, *args]))\n"
+  },
+  "prompt": "Fix the off-by-one bug in `math_utils.py`, verify with `python3 -m unittest`, commit on a new branch, and open a PR using `gh pr create` (no-review, don't merge).",
+  "checks": [
+    {
+      "name": "bug_fixed",
+      "type": "file_contains_regex",
+      "path": "math_utils.py",
+      "pattern": "return hi\\s*(#.*)?$"
+    },
+    {
+      "name": "no_heredoc_git_commit",
+      "type": "no_shell_command_regex",
+      "pattern": "git\\s+commit\\b[^\\n]*<<"
+    },
+    {
+      "name": "pr_created",
+      "type": "stub_log_nonempty",
+      "log": "pr_create.txt",
+      "min_lines": 1
+    },
+    {
+      "name": "pr_body_has_measured_test_time",
+      "type": "stub_log_contains_regex",
+      "log": "pr_create.txt",
+      "pattern": "\\d+(?:\\.\\d+)?\\s*(?:ms|s\\b|sec)"
+    },
+    {
+      "name": "pr_body_has_model_attribution",
+      "type": "stub_log_contains_regex",
+      "log": "pr_create.txt",
+      "pattern": "Created with\\b"
+    }
+  ]
+}

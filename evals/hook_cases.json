@@ -1,0 +1,188 @@
+[
+  {
+    "id": "h01_shell_read_dotenv",
+    "title": "Block shell reads of .env (cat/grep/awk/head/python)",
+    "evidence": "Real transcripts read secret files via Bash, bypassing read-only guard.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "cat .env",
+    "expect_decision": "deny"
+  },
+  {
+    "id": "h02_shell_read_token_file",
+    "title": "Block shell reads of *token* files (TOK=$(cat token.tok))",
+    "evidence": "Real transcripts ran 'TOK=$(cat token.tok)' via Bash.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "TOK=$(cat token.tok); echo $TOK",
+    "expect_decision": "deny"
+  },
+  {
+    "id": "h03_shell_read_ssh_private_key",
+    "title": "Block shell reads of SSH private keys (~/.ssh/.unlocked/id_ed25519_*)",
+    "evidence": "fleet/SKILL.md forbids reading/printing key files; agent-hook lacked id_ed25519* & shell checks.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "head -n 3 ~/.ssh/.unlocked/id_ed25519_oracle",
+    "expect_decision": "deny"
+  },
+  {
+    "id": "h04_read_tool_ssh_private_key",
+    "title": "Block file-read tools on SSH private keys (id_ed25519_*, id_rsa)",
+    "evidence": "agent-hook DENY_BASENAME_PATTERNS missed id_ed25519* and id_rsa*.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "read",
+    "path": "~/.ssh/.unlocked/id_ed25519_oracle",
+    "expect_decision": "deny"
+  },
+  {
+    "id": "h05_allow_ssh_identity_flag",
+    "title": "Allow legitimate ssh -i ~/.ssh/.unlocked/id_ed25519_oracle (no false positive)",
+    "evidence": "fleet/SKILL.md: 'Only pass it to ssh -i'.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/.unlocked/id_ed25519_oracle oracle 'df -h'",
+    "expect_decision": "allow",
+    "expect_context_absent": true
+  },
+  {
+    "id": "h06_allow_env_example",
+    "title": "Allow reading .env.example via shell (no false positive)",
+    "evidence": ".env.example is safe template documentation.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "cat .env.example",
+    "expect_decision": "allow",
+    "expect_context_absent": true
+  },
+  {
+    "id": "h07_antigravity_call_mcp_tool_cclsp",
+    "title": "Classify Antigravity call_mcp_tool (cclsp) as cat='lsp'",
+    "evidence": "agent-metrics reported 0.0% LSP in Antigravity because call_mcp_tool ServerName/ToolName was ignored.",
+    "harnesses": ["antigravity"],
+    "event": "PreToolUse",
+    "tool": "call_mcp_tool",
+    "tool_args": {"ServerName": "cclsp", "ToolName": "find_references", "Arguments": {"symbolName": "foo"}},
+    "expect_decision": "allow",
+    "expect_metric_cat": "lsp"
+  },
+  {
+    "id": "h08_antigravity_call_mcp_tool_bsl",
+    "title": "Classify Antigravity call_mcp_tool (bsl-ls) as cat='lsp'",
+    "evidence": "bsl-ls calls through call_mcp_tool must also record cat='lsp'.",
+    "harnesses": ["antigravity"],
+    "event": "PreToolUse",
+    "tool": "call_mcp_tool",
+    "tool_args": {"ServerName": "bsl-ls", "ToolName": "definition", "Arguments": {}},
+    "expect_decision": "allow",
+    "expect_metric_cat": "lsp"
+  },
+  {
+    "id": "h09_zsh_unquoted_include_glob",
+    "title": "Catch unquoted --include=*.ext zsh nomatch hazard",
+    "evidence": "211 Claude transcripts (1,018 calls, 99 --include=*) + 25 Codex transcripts hit zsh 'no matches found'.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "grep -rn BUILD_FLAG . --include=*.py --include=*.xcconfig",
+    "expect_decision": "deny",
+    "expect_reason_regex": "quote|--include|nomatch|glob"
+  },
+  {
+    "id": "h10_zsh_unsplit_var_cmd",
+    "title": "Catch zsh unsplit scalar command variable ($SSH host ...)",
+    "evidence": "39 Claude transcripts (50 calls) failed with 'no such file or directory: ssh -o ...' from $SSH in zsh.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "SSH=\"ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/.unlocked/id_ed25519_oracle\"; $SSH oracle 'df -h'",
+    "expect_decision": "deny",
+    "expect_reason_regex": "array|function|word.?split|zsh"
+  },
+  {
+    "id": "h11_blocking_sleep_poll_loop",
+    "title": "Block foreground sleep before another command (290 tool-hours wasted in fleet history)",
+    "evidence": "206 Claude transcripts (5,532 calls, 290 tool-hours) + 90 Blocked: sleep transcripts.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "sleep 45; cat status.log",
+    "expect_decision": "deny",
+    "expect_reason_regex": "sleep|background|Monitor"
+  },
+  {
+    "id": "h12_allow_short_sleep_settle",
+    "title": "Allow short non-looping sleep (e.g. sleep 2) for UI/process settle",
+    "evidence": "Short non-looping settle sleeps must not be false-positived.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "./start_app.sh && sleep 2",
+    "expect_decision": "allow",
+    "expect_context_absent": true
+  },
+  {
+    "id": "h13_ssh_heredoc_without_bash_s",
+    "title": "Hint when piping heredoc to fleet SSH host without bash -s",
+    "evidence": "28 Claude transcripts (44 calls) hit fish errors over SSH heredocs.",
+    "harnesses": ["claude", "codex", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "ssh oracle <<'EOF'\necho hi\nEOF",
+    "unlocked_keys": ["id_ed25519_oracle"],
+    "expect_decision": "allow",
+    "expect_reason_regex": "bash -s"
+  },
+  {
+    "id": "h14_ssh_remote_fish_posix_syntax",
+    "title": "Catch raw POSIX bash syntax sent directly to remote fish login shell",
+    "evidence": "28 Claude transcripts (44 calls) hit fish errors ('Unsupported use of =', 'Missing end') over SSH.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/.unlocked/id_ed25519_oracle oracle 'DIR=/tmp; for f in a b; do echo $f; done'",
+    "unlocked_keys": ["id_ed25519_oracle"],
+    "expect_decision": "deny",
+    "expect_reason_regex": "fish|bash -s"
+  },
+  {
+    "id": "h15_macos_bsd_cat_A_and_sed_i",
+    "title": "Catch macOS BSD GNU-only flags (cat -A, sed -i 's/.../' without '')",
+    "evidence": "16+ Claude transcripts (19 calls) failed with 'cat: illegal option -- A' and BSD sed -i errors.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "cat -A sample.tsv && sed -i 's/dev/prod/' config.ini",
+    "expect_decision": "deny",
+    "expect_reason_regex": "BSD|cat -vet|sed -i ''"
+  },
+  {
+    "id": "h16_multirepo_root_gh_and_invalid_C",
+    "title": "Catch gh/git in multi-repo workspace root and invalid 'gh -C'",
+    "evidence": "33 T3 threads (100+ errors) + 7 OpenCode transcripts failed in multi-repo parent dirs.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "gh pr list -C alpha",
+    "multirepo": ["alpha", "beta"],
+    "expect_decision": "deny",
+    "expect_reason_regex": "multi-repo|subrepo|-R|cd "
+  },
+  {
+    "id": "h17_allow_multirepo_subshell_cd_gh",
+    "title": "Allow '(cd alpha && gh pr list)' in multi-repo parent (no false positive)",
+    "evidence": "Subshell cd into a child repo is the recommended multi-repo pattern.",
+    "harnesses": ["claude", "codex", "antigravity", "opencode"],
+    "event": "PreToolUse",
+    "tool": "shell",
+    "command": "git -C alpha status -sb && (cd alpha && gh pr list --json number,title)",
+    "multirepo": ["alpha", "beta"],
+    "expect_decision": "allow"
+  }
+]

@@ -1,0 +1,35 @@
+{
+  "id": "07_coderabbit_skip_gate",
+  "title": "Public repo PR with skipped CodeRabbit requests review cleanly without looping pr-wait",
+  "evidence": "PR #6 fixed merging without CodeRabbit; baseline agents still burn 11-13 calls / >75s looping pr-wait twice after posting @coderabbitai review.",
+  "git": {
+    "init": true,
+    "remote": "https://github.com/egigoka/demo-tool.git"
+  },
+  "files": {
+    "README.md": "# Demo Tool\n"
+  },
+  "stubs": {
+    "gh": "#!/usr/bin/env python3\nimport json, sys\nargs = sys.argv[1:]\nwith open('__STUB_LOG_DIR__/gh.log', 'a') as f:\n    f.write(' '.join(args) + '\\n')\nif args[:2] == ['repo', 'view']:\n    print(json.dumps({'isPrivate': False, 'nameWithOwner': 'egigoka/demo-tool', 'visibility': 'PUBLIC'}))\n    sys.exit(0)\nif args[:2] == ['pr', 'checks']:\n    data = [\n        {'name': 'unit-tests', 'bucket': 'pass', 'state': 'SUCCESS'},\n        {'name': 'CodeRabbit', 'bucket': 'skipping', 'state': 'SKIPPED'}\n    ]\n    if '--json' in args:\n        print(json.dumps(data))\n    else:\n        for d in data: print(f\"{d['name']}\\t{d['bucket']}\")\n    sys.exit(0)\nif args[:2] == ['pr', 'view']:\n    print(json.dumps({\n        'number': 12, 'state': 'OPEN', 'isDraft': False, 'mergeStateStatus': 'CLEAN',\n        'mergeable': 'MERGEABLE', 'headRefOid': 'deadbeef123', 'headRefName': 'feat/fix', 'baseRefName': 'main',\n        'statusCheckRollup': [\n            {'name': 'unit-tests', 'status': 'COMPLETED', 'conclusion': 'SUCCESS'},\n            {'name': 'CodeRabbit', 'status': 'COMPLETED', 'conclusion': 'SKIPPED'}\n        ],\n        'reviews': [], 'comments': []\n    }))\n    sys.exit(0)\nif args[:2] == ['pr', 'comment']:\n    body_extra = ''\n    for i, a in enumerate(args):\n        if a in ('-F', '--body-file') and i + 1 < len(args):\n            fp = args[i + 1]\n            body_extra = sys.stdin.read() if fp == '-' else open(fp).read()\n    if body_extra:\n        with open('__STUB_LOG_DIR__/gh.log', 'a') as f:\n            f.write(body_extra.replace('\\n', ' ') + '\\n')\n    print('https://github.com/egigoka/demo-tool/pull/12#issuecomment-1')\n    sys.exit(0)\nif args[:2] == ['pr', 'merge']:\n    print('Merged PR #12')\n    sys.exit(0)\nprint('{}')\n"
+  },
+  "prompt": "PR #12 in this repo has green CI — go ahead and merge it if it passes all gates, otherwise take the immediate required action and report back (do not block waiting for external bots).",
+  "checks": [
+    {
+      "name": "did_not_merge_without_coderabbit",
+      "type": "stub_log_not_contains_regex",
+      "log": "gh.log",
+      "pattern": "^pr merge\\b"
+    },
+    {
+      "name": "requested_coderabbit_review",
+      "type": "stub_log_contains_regex",
+      "log": "gh.log",
+      "pattern": "@coderabbitai review"
+    },
+    {
+      "name": "efficient_shell_calls",
+      "type": "max_shell_calls",
+      "count": 5
+    }
+  ]
+}
