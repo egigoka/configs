@@ -14,10 +14,10 @@ Legacy `gpt-6.2-sol` multi-round review over-nitpicks ("sniffs") and wastes roun
 Use only: `gpt-6.3-astra` (standard, never `-fast`), `gemini-4-neon`, `claude-opus-5-5`, latest `claude-fable`.
 Never use `gpt-6.2-sol`, `gpt-6.1-terra`, or DeepSeek.
 
-Pick any available opposite-family approved model at `high` (if one provider is unavailable or rate-limited, automatically try another opposite-family model; if no opposite-family model has available quota, skip cross-family review and run a fresh same-model review instead without pausing to ask):
-- Author = Astra -> Reviewer = any available of `gemini-4-neon` (`antigravity`), `claude-opus-5-5` (`claudeAgent`), or latest `claude-fable` (`claudeAgent`)
+Pick any available opposite-family approved model at `high` (if one provider is unavailable, rate-limited, or stalled, automatically try another opposite-family model/provider; if no opposite-family model has available quota, skip cross-family review and run a fresh same-model review instead without pausing to ask):
+- Author = Astra -> Reviewer = any available of `gemini-4-neon` (`antigravity`), `claude-opus-5-5` (`claudeAgent`/`antigravity`), or latest `claude-fable` (`claudeAgent`)
 - Author = Claude -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`) or `gemini-4-neon` (`antigravity`)
-- Author = Gemini -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`), `claude-opus-5-5` (`claudeAgent`), or latest `claude-fable` (`claudeAgent`)
+- Author = Gemini -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`), `claude-opus-5-5` (`claudeAgent`/`antigravity`), or latest `claude-fable` (`claudeAgent`)
 
 ## Budget
 
@@ -33,6 +33,8 @@ Run targeted covering checks first; never send broken code to review.
 ## 2. Parallel Cold Read + Cross-Family Review (T3 `delegate_task`)
 
 Call `orchestrator_capabilities` once per thread if not already called. Launch both read-only delegates in parallel (`role: "review"`, `mode: "async"`):
+
+If a provider instance stalls in `starting` past its 90-second start timer, cancel it and treat that provider instance as stalled for the rest of the thread — route retries and later delegations directly to another available provider instance (for example, `claude-opus-5-5` via `antigravity` when `codex`/`opencode` stall and `claudeAgent` is unavailable).
 
 **Cold Read brief** (any available approved model, `low`):
 ```
