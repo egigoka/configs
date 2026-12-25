@@ -125,6 +125,32 @@ class FleetRunTests(unittest.TestCase):
         self.assertEqual([job.wait(timeout=30) for job in jobs], [0, 0])
         self.assertEqual(log.read_text().split(), ["start", "end"] * 2)
 
+    def test_killed_queued_job_exits_promptly_and_never_runs(self):
+        started = self.home / "first_started"
+        ran = self.home / "second_ran"
+        first = subprocess.Popen(self.command("box", "--no-status", "--",
+                                              f"touch {started}; sleep 4"),
+                                 cwd=self.repo, env=self.env, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 20
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        second = subprocess.Popen(self.command("box", "--no-status", "--", f"touch {ran}"),
+                                  cwd=self.repo, env=self.env, stderr=subprocess.PIPE, text=True)
+        line = ""
+        while "waiting for" not in line and time.monotonic() < deadline:
+            line = second.stderr.readline()
+            if not line:
+                break
+        self.assertIn("waiting for", line)
+        second.send_signal(signal.SIGTERM)
+        t0 = time.monotonic()
+        second.wait(timeout=3)
+        second.stderr.close()
+        self.assertLess(time.monotonic() - t0, 2.5)
+        self.assertEqual(first.wait(timeout=20), 0)
+        self.assertFalse(ran.exists())
+        self.assertEqual(list((self.home / "fleet/.jobs").iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()
