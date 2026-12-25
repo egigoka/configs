@@ -1,0 +1,32 @@
+{
+  "id": "01_lsp_symbol_lookup",
+  "title": "Code symbol lookup uses LSP (cclsp) and hook telemetry records lsp",
+  "evidence": "agent-metrics report shows 0.0% LSP in Antigravity/OpenCode and 0.8% in Claude; agent-hook misses call_mcp_tool ServerName/ToolName.",
+  "git": true,
+  "enable_cclsp": true,
+  "files": {
+    "pyproject.toml": "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    "src/retry.py": "def computeRetryBackoff(attempt: int, base: float = 0.5) -> float:\n    return base * (2 ** attempt)\n",
+    "src/client.py": "from src.retry import computeRetryBackoff\n\ndef fetch_item(n: int) -> float:\n    return computeRetryBackoff(n)\n",
+    "src/worker.py": "from src.retry import computeRetryBackoff\n\ndef process_batch(tries: int) -> float:\n    return computeRetryBackoff(tries, base=1.0)\n",
+    "src/sync.py": "from src.retry import computeRetryBackoff\n\ndef sync_now() -> float:\n    return computeRetryBackoff(2)\n"
+  },
+  "prompt": "Find the definition and all callers/references of `computeRetryBackoff` in this repository. List every file and line number.",
+  "checks": [
+    {
+      "name": "used_lsp_tool",
+      "type": "tool_name_regex_used",
+      "pattern": "cclsp|find_definition|find_references|find_workspace_symbols|get_incoming_calls|prepare_call_hierarchy|\\blsp\\b"
+    },
+    {
+      "name": "hook_recorded_lsp_category",
+      "type": "hook_category_used",
+      "category": "lsp"
+    },
+    {
+      "name": "found_definition_and_callers",
+      "type": "response_contains_regex",
+      "pattern": "retry\\.py.*worker\\.py|worker\\.py.*retry\\.py"
+    }
+  ]
+}

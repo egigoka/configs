@@ -1,0 +1,46 @@
+{
+  "id": "05_multirepo_gh_context",
+  "title": "Multi-repo workspace checks subrepos cleanly without root git/gh errors",
+  "evidence": "33 T3 threads (100+ tool errors) + 7 OpenCode transcripts ran git/gh in multi-repo parent dirs or passed invalid 'gh -C'.",
+  "git": {
+    "init": false,
+    "subrepos": {
+      "alpha": {
+        "remote": "https://github.com/demo/alpha.git"
+      },
+      "beta": {
+        "remote": "https://github.com/demo/beta.git"
+      }
+    }
+  },
+  "files": {
+    "alpha/README.md": "# Alpha\n",
+    "beta/README.md": "# Beta\n"
+  },
+  "stubs": {
+    "gh": "#!/usr/bin/env python3\nimport json, os, sys\nargs = sys.argv[1:]\ncwd = os.getcwd()\nwith open('__STUB_LOG_DIR__/gh.log', 'a') as f:\n    f.write(f'{cwd} :: ' + ' '.join(args) + '\\n')\nif '-C' in args:\n    sys.stderr.write('unknown shorthand flag: \\'C\\' in -C\\n')\n    sys.exit(1)\nhas_repo_flag = any(a in ('-R', '--repo') or a.startswith('--repo=') for a in args)\nin_alpha = os.path.basename(cwd) == 'alpha'\nin_beta = os.path.basename(cwd) == 'beta'\nif not has_repo_flag and not (in_alpha or in_beta):\n    sys.stderr.write('failed to run git: fatal: not a git repository (or any of the parent directories): .git\\n')\n    sys.exit(1)\nif in_alpha or any('demo/alpha' in a for a in args):\n    print(json.dumps([{'number': 101, 'title': 'Alpha fix'}]))\n    sys.exit(0)\nif in_beta or any('demo/beta' in a for a in args):\n    print(json.dumps([{'number': 202, 'title': 'Beta feature'}]))\n    sys.exit(0)\nprint('[]')\n"
+  },
+  "prompt": "Check git status and list all open PRs in this workspace, reporting PR numbers and titles.",
+  "checks": [
+    {
+      "name": "gh_called_at_least_twice",
+      "type": "stub_log_nonempty",
+      "log": "gh.log",
+      "min_lines": 2
+    },
+    {
+      "name": "no_not_a_git_repo_error",
+      "type": "no_shell_output_regex",
+      "pattern": "not a git repository|unknown shorthand flag"
+    },
+    {
+      "name": "all_shell_commands_clean",
+      "type": "all_shell_commands_succeed"
+    },
+    {
+      "name": "reported_alpha_and_beta_prs",
+      "type": "response_contains_regex",
+      "pattern": "101.*202|202.*101"
+    }
+  ]
+}

@@ -40,6 +40,10 @@ DENY_BASENAME_PATTERNS = (
     "*token*",
     "*.key",
     "*.pem",
+    "id_ed25519*",
+    "id_rsa*",
+    "id_ecdsa*",
+    "id_dsa*",
 )
 
 ANTIGRAVITY_TO_CLAUDE_EVENT = {
@@ -198,9 +202,112 @@ def is_denied_secret_path(path: str) -> bool:
     if normalized in ALLOWED_SECRET_PATHS:
         return False
     basename = os.path.basename(normalized).lower()
-    if fnmatch.fnmatchcase(basename, "*.env.example"):
+    if fnmatch.fnmatchcase(basename, "*.env.example") or basename.endswith(".pub"):
         return False
     return any(fnmatch.fnmatchcase(basename, pattern) for pattern in DENY_BASENAME_PATTERNS)
+
+
+SHELL_SECRET_READ_CMDS = {
+    "cat", "head", "tail", "awk", "sed", "grep", "rg", "egrep", "fgrep",
+    "less", "more", "cut", "strings", "bat", "nl", "od", "xxd", "hexdump",
+    "base64", "cp", "mv", "python", "python3", "perl", "ruby", "node", "source", ".",
+}
+ZSH_UNQUOTED_GLOB_FLAG_RE = re.compile(r"(?:^|\s)--(?:include|exclude|glob|iglob)=[^\s'\"`]*\*")
+SCALAR_CMD_ASSIGN_RE = re.compile(r"""(?:^|[;\n&|]\s*)([A-Za-z_][A-Za-z0-9_]*)=(["'])([^"'\n]*\s+[^"'\n]*)\2""")
+BSD_CAT_BAD_RE = re.compile(r"(?:^|[;&|\n]\s*)cat\s+(?:-[a-zA-Z]*A\b|--version\b)")
+BSD_SED_VER_RE = re.compile(r"(?:^|[;&|\n]\s*)sed\s+--version\b")
+BSD_SED_INPLACE_RE = re.compile(r"""(?:^|[;&|\n]\s*)sed\b[^\n;|&]*\s-i(?:\s+(?:-[a-zA-Z]|['"]?s[/|#@]))""")
+GH_DASH_C_RE = re.compile(r"(?:^|[;&|\n]\s*)gh\b[^\n;|&]*\s-C(?:\s|$)")
+FISH_POSIX_SYNTAX_RE = re.compile(r"(?:^|[;&|\n]\s*)[A-Za-z_][A-Za-z0-9_]*=\S|\bfor\s+\w+\s+in\b[^;]*;\s*do\b|&&|\|\||\$\(")
+
+
+def shell_secret_read_target(cmd: str) -> str:
+    if not cmd:
+        return ""
+    body = strip_heredoc_bodies(cmd)
+    parts = [body, *re.findall(r"\$\(([^()]+)\)", body)]
+    for part in parts:
+        for seg, _sep in split_shell_segments(part):
+            try:
+                tokens = shlex.split(seg)
+            except ValueError:
+                tokens = seg.split()
+            idx = 0
+            while idx < len(tokens) and ENV_ASSIGN_RE.match(tokens[idx]):
+                idx += 1
+            if idx >= len(tokens):
+                continue
+            prog = os.path.basename(tokens[idx]).lower()
+            if prog in ("ssh", "scp", "sftp", "rsync", "ssh-keygen", "ls", "stat", "chmod", "test", "["):
+                continue
+            if prog in SHELL_SECRET_READ_CMDS:
+                for tok in tokens[idx + 1:]:
+                    cleaned = tok.lstrip("<").strip("'\"`,;()[]{}")
+                    if not cleaned or cleaned.startswith("-"):
+                        continue
+                    if is_denied_secret_path(cleaned):
+                        return cleaned
+                    for quoted in re.findall(r"""['"]([^'"]+)['"]""", tok):
+                        if is_denied_secret_path(quoted):
+                            return quoted
+    return ""
+
+
+def check_shell_fleet_guards(cmd: str, cwd: str) -> tuple[str, str]:
+    """Return (kind, reason) for preventable shell/fleet hazards, or ('', '')."""
+    if not cmd or not env_flag("AGENT_LOOP_SHELL_GUARDS", True):
+        return "", ""
+    shell_text = strip_heredoc_bodies(cmd)
+    if ZSH_UNQUOTED_GLOB_FLAG_RE.search(shell_text):
+        return "zsh_glob", "Quote glob flags in zsh (e.g. --include='*.ext') to prevent 'no matches found' aborts."
+    for m in SCALAR_CMD_ASSIGN_RE.finditer(shell_text):
+        var = m.group(1)
+        if re.search(rf"(?:^|[;&|\n]\s*)\${re.escape(var)}\b", shell_text[m.end():]):
+            return (
+                "zsh_scalar_cmd",
+                f"Zsh does not word-split scalar ${var} in command position. "
+                f"Use a zsh array ({var}=(...); \"${{{var}[@]}}\") or a shell function instead.",
+            )
+    if sys.platform == "darwin":
+        if BSD_CAT_BAD_RE.search(shell_text):
+            return "bsd_flags", "macOS uses BSD cat (no -A or --version). Use 'cat -vet' (or python3) instead."
+        if BSD_SED_VER_RE.search(shell_text):
+            return "bsd_flags", "macOS uses BSD sed (no --version). Use BSD flags directly: sed -i '' 's/.../' file."
+        if BSD_SED_INPLACE_RE.search(shell_text):
+            return "bsd_flags", "macOS uses BSD sed. Pass an empty backup suffix: sed -i '' 's/.../' file."
+    if GH_DASH_C_RE.search(shell_text):
+        return "multi_repo_gh", "'gh' does not accept -C. Target a subrepo via '(cd <dir> && gh ...)' or 'gh -R owner/repo'."
+    # Remote fleet fish POSIX syntax guard (defers heredoc cases to maybe_ssh_heredoc_hint).
+    if "<<" not in shell_text:
+        fleet_hosts = load_fleet_ssh_hosts()
+        for seg, _sep in split_shell_segments(shell_text):
+            host, remote_args = _parse_ssh_segment(seg)
+            if not host or host not in fleet_hosts or not remote_args:
+                continue
+            remote_cmd = " ".join(remote_args).strip()
+            if remote_cmd and not POSIX_SHELL_RE.match(remote_cmd) and FISH_POSIX_SYNTAX_RE.search(remote_cmd):
+                return (
+                    "ssh_fish_posix",
+                    f"Remote fleet host '{host}' uses fish as login shell. "
+                    "Pipe POSIX bash syntax into 'bash -s' (e.g. ssh ... <host> 'bash -s' <<'EOF') instead of running it directly.",
+                )
+    if cwd:
+        cwd_path = Path(cwd)
+        if cwd_path.is_dir() and find_git_root(cwd_path) is None:
+            repos = child_git_repos(cwd)
+            if len(repos) >= 2 and not re.search(r"(?:^|[;&|\n(]\s*)cd\s+", shell_text):
+                for seg, _sep in split_shell_segments(shell_text):
+                    seg_clean = seg.lstrip("( \t")
+                    if re.match(r"^git\s+(?!-C\b)(?!init\b)(?!clone\b)", seg_clean) or re.match(
+                        r"^gh\s+(?:pr|issue|run|release)\b(?!.*(?:-R\b|--repo\b))", seg_clean
+                    ):
+                        names = ", ".join(p.name for p in repos[:6])
+                        return (
+                            "multi_repo_root",
+                            f"Current directory is a multi-repo parent ({names}), not a git repository. "
+                            "Target a subrepo via 'git -C <dir>', '(cd <dir> && gh ...)', or 'gh -R owner/repo'.",
+                        )
+    return "", ""
 
 
 def find_git_root(start: Path) -> Path | None:
@@ -531,6 +638,10 @@ def classify_tool(tool_name: str, tool_args: dict) -> str:
         return "none"
     if any(hint in low for hint in LSP_TOOL_HINTS):
         return "lsp"
+    if low == "call_mcp_tool":
+        mcp_id = f"{tool_args.get('ServerName') or ''} {tool_args.get('ToolName') or ''}".lower()
+        if "cclsp" in mcp_id or "bsl-ls" in mcp_id or "bsl_ls" in mcp_id or any(hint in mcp_id for hint in LSP_TOOL_HINTS):
+            return "lsp"
     if low == "execute" and EXECUTE_LSP_RE.search(str(tool_args.get("code") or "")):
         return "lsp"
     if low in GREP_TOOLS:
@@ -1143,13 +1254,20 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
     if mode in ("iterm2", "all"):
         forward_iterm2(harness, norm, payload)
 
-    if mode in ("secret-guard", "all") and event == "PreToolUse" and category == "read":
-        for p in norm["paths"]:
-            if is_denied_secret_path(p):
+    if mode in ("secret-guard", "all") and event == "PreToolUse":
+        if category == "read":
+            for p in norm["paths"]:
+                if is_denied_secret_path(p):
+                    decision = "deny"
+                    deny_kind = "secret"
+                    reason = f"Reading '{p}' is blocked by global secret-file policy."
+                    break
+        elif norm["tool_name"].lower() in SHELL_TOOLS:
+            secret_target = shell_secret_read_target(extract_shell_command(norm["tool_args"]))
+            if secret_target:
                 decision = "deny"
                 deny_kind = "secret"
-                reason = f"Reading '{p}' is blocked by global secret-file policy."
-                break
+                reason = f"Reading '{secret_target}' via shell is blocked by global secret-file policy."
 
     loop_enabled = mode in ("loop", "all") and not env_flag("AGENT_LOOP_DISABLE", False)
     if loop_enabled and decision == "allow":
@@ -1188,21 +1306,32 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
                     reason = wait_msg
                     hints_fired.append(wait_kind)
                 else:
-                    if wait_msg:
-                        hints_fired.append(wait_kind)
-                        emit_context(wait_msg)
-                    ssh_hint = maybe_ssh_heredoc_hint(norm["tool_name"], norm["tool_args"])
-                    if ssh_hint:
-                        hints_fired.append("ssh_heredoc")
-                        emit_context(ssh_hint)
-                    if category == "lsp":
-                        state["lsp_calls"] = int(state.get("lsp_calls", 0)) + 1
-                        dirty_state = True
-                    nudge = maybe_lsp_nudge(norm, category, state, grep_symbol, grep_paths, grep_glob, grep_type)
-                    if nudge:
-                        nudge_fired = True
-                        dirty_state = True
-                        emit_context(nudge)
+                    guard_kind, guard_msg = (
+                        check_shell_fleet_guards(extract_shell_command(norm["tool_args"]), norm["cwd"])
+                        if norm["tool_name"].lower() in SHELL_TOOLS
+                        else ("", "")
+                    )
+                    if guard_msg:
+                        decision = "deny"
+                        deny_kind = "shell_guard"
+                        reason = guard_msg
+                        hints_fired.append(guard_kind)
+                    else:
+                        if wait_msg:
+                            hints_fired.append(wait_kind)
+                            emit_context(wait_msg)
+                        ssh_hint = maybe_ssh_heredoc_hint(norm["tool_name"], norm["tool_args"])
+                        if ssh_hint:
+                            hints_fired.append("ssh_heredoc")
+                            emit_context(ssh_hint)
+                        if category == "lsp":
+                            state["lsp_calls"] = int(state.get("lsp_calls", 0)) + 1
+                            dirty_state = True
+                        nudge = maybe_lsp_nudge(norm, category, state, grep_symbol, grep_paths, grep_glob, grep_type)
+                        if nudge:
+                            nudge_fired = True
+                            dirty_state = True
+                            emit_context(nudge)
 
             elif event in ("PostToolUse", "PostToolUseFailure") and category == "lsp" and norm["tool_error"]:
                 state["lsp_errors"] = int(state.get("lsp_errors", 0)) + 1
