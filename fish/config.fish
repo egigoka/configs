@@ -293,7 +293,7 @@ if status is-interactive
       return $failed
     end
 
-    abbr --add sshunlockall --position command sshunlock hetzner beyondt workt oracle hostingby steamdecklocal proxmoxlocal oyanlocal
+    abbr --add sshunlockall --position command sshunlock hetzner beyondt workt oracle hostingby steamdecklocal proxmoxlocal oyanlocal fuckingm1
 
     # gdu homebrew
     alias gdu=gdu-go

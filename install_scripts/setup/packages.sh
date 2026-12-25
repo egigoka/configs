@@ -135,6 +135,60 @@ install_usage() {
   uv tool install --force --refresh "git+https://github.com/egigoka/usage.git@main"
 }
 
+install_command_line_tools() {
+  xcode-select -p >/dev/null 2>&1 && return 0
+
+  # softwareupdate lists the tools only while this marker file exists.
+  local marker=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress label
+  touch "$marker" || return
+  label=$(softwareupdate -l 2>/dev/null | sed -n 's/^.*Label: \(Command Line Tools.*\)$/\1/p' | sort -V | tail -1)
+  [ -z "$label" ] || sudo softwareupdate -i "$label"
+  rm -f "$marker"
+  xcode-select -p >/dev/null 2>&1 && return 0
+  printf 'Command Line Tools are missing. Run: xcode-select --install\n' >&2
+  return 1
+}
+
+find_homebrew() {
+  local path
+  if command -v brew 2>/dev/null; then
+    return 0
+  fi
+  for path in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+    if [ -x "$path" ]; then
+      printf '%s\n' "$path"
+      return 0
+    fi
+  done
+  return 1
+}
+
+install_homebrew() {
+  local brew_path installer result shellenv
+  brew_path=$(find_homebrew)
+  if [ -z "$brew_path" ]; then
+    installer=$(mktemp) || return
+    curl --fail --location --silent --show-error --connect-timeout 15 --max-time 120 \
+      https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$installer" && \
+      /bin/bash "$installer"
+    result=$?
+    rm -f "$installer"
+    [ "$result" -eq 0 ] || return "$result"
+    brew_path=$(find_homebrew)
+  fi
+  [ -n "$brew_path" ] || return 1
+  shellenv=$("$brew_path" shellenv bash) || return
+  eval "$shellenv"
+}
+
+# Skip apps installed outside Homebrew: their casks refuse to overwrite them.
+install_macos_casks() {
+  local apps_dir="${MACOS_APPLICATIONS_DIR:-/Applications}" status=0
+  [ -d "$apps_dir/Karabiner-Elements.app" ] || install_if_missing karabiner-elements || status=1
+  [ -d "$apps_dir/Ting.app" ] || install_if_missing egigoka/cask-notinbrew/ting || status=1
+  return "$status"
+}
+
 prepare_host_packages() {
   case "$SETUP_OS" in
     Linux)
@@ -162,6 +216,9 @@ prepare_host_packages() {
       esac
       ;;
     Darwin)
+      install_command_line_tools || return
+      install_homebrew || return
+      install_macos_casks || printf 'Some macOS apps were not installed\n' >&2
       ;;
     *)
       printf 'Unsupported OS: %s\n' "$SETUP_OS" >&2

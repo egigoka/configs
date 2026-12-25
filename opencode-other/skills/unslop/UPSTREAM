@@ -1,6 +1,6 @@
 source: https://github.com/cursor/plugins/tree/main/pstack/skills/unslop
 repository: https://github.com/cursor/plugins.git
-commit: 6ddd43568b1b1629fa4a51a7e834324e8fae88eb
+commit: 48669ee2546d78385e7ef9373fa389050f03b910
 skill_path: pstack/skills/unslop/SKILL.md
 skill_sha256: 2b823fd069e031c1420180be8e0d4f5e2fd25bf2c428049e5c835c59a489b5e0
 license_path: pstack/LICENSE

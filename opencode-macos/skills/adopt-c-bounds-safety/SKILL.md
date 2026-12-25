@@ -1,7 +1,7 @@
 ---
+effort: high
 name: adopt-c-bounds-safety
 description: "Adopt and debug the C -fbounds-safety extension: pointer annotations like __counted_by, build settings, bounds-violation traps. C code only."
-effort: high
 ---
 ## How to Use This Skill
 
