@@ -698,6 +698,111 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertTrue(hook_file.is_file())
         self.assertIn("agent-pre-push", hook_file.read_text())
 
+    def hook_inproc(self, mod, harness, event, payload, extra_env=None):
+        with mock.patch.dict(os.environ, dict(self.env, **(extra_env or {})), clear=False):
+            return mod.process(harness, event, "all", payload)
+
+    def test_multi_repo_session_start_hint_across_harnesses(self):
+        mod = load_script(HOOK)
+        ws, home_like = self.dir / "multi", self.dir / "home-like"
+        for root, names in ((ws, ("apple", "server", ".hidden-repo")), (home_like, ("configs", ".oh-my-zsh"))):
+            for name in names:
+                (root / name / ".git").mkdir(parents=True)
+
+        self.assertEqual(self.hook_inproc(mod, "claude", "SessionStart", {"session_id": "mr-home", "cwd": str(home_like)}), {})
+        self.assertEqual(self.hook_inproc(mod, "claude", "SessionStart", {"session_id": "mr-one", "cwd": str(self.repo)}), {})
+
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                first = self.run_hook(harness, "SessionStart", {"session_id": f"mr-{harness}", "cwd": str(ws)})
+                ctx = first.get("hookSpecificOutput", {}).get("additionalContext", "")
+                self.assertEqual(first["hookSpecificOutput"]["hookEventName"], "SessionStart")
+                self.assertIn("apple, server", ctx)
+                self.assertNotIn(".hidden-repo", ctx)
+                self.assertIn("pull_request_create", ctx)
+                self.assertEqual(self.hook_inproc(mod, harness, "SessionStart", {"session_id": f"mr-{harness}", "cwd": str(ws)}), {})
+
+        self.assertEqual(self.hook_inproc(mod, "antigravity", "SessionStart", {"conversationId": "mr-ag", "cwd": str(ws)}), {})
+        inv = self.hook_inproc(mod, "antigravity", "PreInvocation", {"conversationId": "mr-ag", "cwd": str(ws)})
+        self.assertIn("apple, server", inv["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertEqual(self.hook_inproc(mod, "antigravity", "PreInvocation", {"conversationId": "mr-ag", "cwd": str(ws)}), {})
+
+        self.assertEqual(self.hook_inproc(mod, "opencode", "SessionStart", {"sessionID": "mr-oc", "cwd": str(ws)}), {"decision": "allow"})
+        oc_read = {"sessionID": "mr-oc", "cwd": str(ws), "tool": "read", "input": {"filePath": "README.md"}}
+        self.assertIn("apple, server", self.hook_inproc(mod, "opencode", "PreToolUse", oc_read).get("additionalContext", ""))
+        self.assertNotIn("additionalContext", self.hook_inproc(mod, "opencode", "PreToolUse", oc_read))
+        self.assertEqual(self.hook_inproc(mod, "claude", "SessionStart", {"session_id": "mr-off", "cwd": str(ws)}, {"AGENT_LOOP_MULTI_REPO_HINT": "0"}), {})
+
+    def test_wait_guard_blocks_foreground_sleep_and_flags_unbounded_loops(self):
+        mod = load_script(HOOK)
+        bash = lambda sid, inp, env=None: self.hook_inproc(
+            mod, "claude", "PreToolUse", {"session_id": sid, "cwd": str(self.repo), "tool_name": "Bash", "tool_input": inp}, env
+        )
+        for cmd in ("sleep 30; cat /tmp/out.log", "cd /tmp && sleep 20 && ls", "SIM=123; sleep 1m; xcrun simctl list", "sleep 15\necho done", "sleep 25; rg Foo ."):
+            with self.subTest(deny=cmd):
+                out = bash("wg-1", {"command": cmd}).get("hookSpecificOutput", {})
+                self.assertEqual(out.get("permissionDecision"), "deny")
+                self.assertIn("sleep", out.get("permissionDecisionReason", ""))
+
+        self.assertEqual(json.loads(self.metrics("report", "--repo", str(self.repo), "--json"))["events"]["claude"]["secret_denies"], 0)
+        self.assertEqual(self.hook_inproc(mod, "antigravity", "PreToolUse", {"conversationId": "wg-ag", "cwd": str(self.repo), "toolCall": {"name": "run_command", "args": {"CommandLine": "sleep 45; ls", "WaitMsBeforeAsync": 5000}}})["decision"], "deny")
+        self.assertEqual(self.hook_inproc(mod, "opencode", "PreToolUse", {"sessionID": "wg-oc", "cwd": str(self.repo), "tool": "shell", "input": {"command": "sleep 45; ls"}})["decision"], "deny")
+
+        for cmd in ("while pgrep -f xcodebuild >/dev/null; do sleep 5; done", "until [ -f /tmp/ready ]; do sleep 10; done", 'until ! pgrep -f test; do python3 -c "import time; time.sleep(5)"; done'):
+            with self.subTest(warn=cmd):
+                out = bash("wg-2", {"command": cmd}).get("hookSpecificOutput", {})
+                self.assertNotIn("permissionDecision", out)
+                self.assertIn("Wait guard:", out.get("additionalContext", ""))
+
+        for args in (
+            {"command": "sleep 2; curl -s localhost:8080"}, {"command": "sleep 30"},
+            {"command": "sleep 60; cat /tmp/log", "run_in_background": True},
+            {"command": "while pgrep -f app; do sleep 10; done", "run_in_background": True},
+            {"command": "end=$((SECONDS+90)); until [ -f x ]; do [ $SECONDS -ge $end ] && break; sleep 5; done"},
+            {"command": "timeout 60 sh -c 'until [ -f x ]; do sleep 2; done'"},
+            {"command": "i=0; while [ $i -lt 10 ]; do i=$((i+1)); sleep 2; done"},
+            {"command": "for i in 1 2 3 4; do sleep 5; done"},
+            {"command": "while pgrep -f app; do sleep 10; done &"},
+            {"command": "cat <<'EOF'\nsleep 60; ls\nwhile true; do sleep 5; done\nEOF"},
+        ):
+            with self.subTest(allow=args):
+                self.assertEqual(bash("wg-ok", args), {})
+
+        self.assertEqual(self.hook_inproc(mod, "antigravity", "PreToolUse", {"conversationId": "wg-ag-bg", "cwd": str(self.repo), "toolCall": {"name": "run_command", "args": {"CommandLine": "sleep 45; ls", "WaitMsBeforeAsync": 500}}}), {"decision": "allow"})
+        self.assertEqual(bash("wg-off", {"command": "sleep 60; ls"}, {"AGENT_LOOP_WAIT_GUARD": "0"}), {})
+
+    def test_ssh_heredoc_hint_targets_fleet_hosts_without_posix_shell(self):
+        mod = load_script(HOOK)
+        bash = lambda sid, cmd, env=None: self.hook_inproc(
+            mod, "claude", "PreToolUse", {"session_id": sid, "cwd": str(self.repo), "tool_name": "Bash", "tool_input": {"command": cmd}}, env
+        )
+        for host, cmd in (
+            ("oracle", "ssh oracle <<'EOF'\necho hi\nEOF"),
+            ("hostingby", "ssh -i ~/.ssh/.unlocked/id_ed25519_hostingby -o BatchMode=yes hostingby 'cat > ~/x.sh <<EOF\nhi\nEOF'"),
+            ("oracle", "ssh user@oracle 'cd ~/logs; python3 - <<P\nprint(1)\nP'"),
+            ("workt", "cat <<'EOF' | ssh -o BatchMode=yes workt\necho hi\nEOF"),
+            ("workt", "cat <<'EOF' | tr a-z A-Z | ssh -o BatchMode=yes workt\necho hi\nEOF"),
+            ("steamdeckt", "timeout 30 ssh steamdeckt <<EOF\nls\nEOF"),
+            ("oracle", "ssh oracle 'grep foo bar; cat <<EOF\nx\nEOF'"),
+        ):
+            with self.subTest(hint=cmd):
+                ctx = bash("ssh-1", cmd).get("hookSpecificOutput", {}).get("additionalContext", "")
+                self.assertIn(f"'{host}'", ctx)
+                self.assertIn("bash -s", ctx)
+
+        for cmd in (
+            "ssh -o BatchMode=yes -i ~/.ssh/.unlocked/id_ed25519_oracle oracle 'bash -s' <<'EOF'\necho hi\nEOF",
+            "cat <<'EOF' | ssh oracle 'bash -s'\necho hi\nEOF",
+            "ssh oracle /bin/sh -s <<'EOF'\necho hi\nEOF",
+            "ssh example.com <<'EOF'\necho hi\nEOF",
+            "ssh oracle 'ls -la'",
+            'ssh oracle \'python3 -c "print(1 << 2)"\'',
+            'rsync -a -e "ssh -i key" oracle:foo .',
+        ):
+            with self.subTest(quiet=cmd):
+                self.assertEqual(bash("ssh-ok", cmd), {})
+        self.assertEqual(bash("ssh-off", "ssh oracle <<'EOF'\nhi\nEOF", {"AGENT_LOOP_SSH_HEREDOC_HINT": "0"}), {})
+
 
 if __name__ == "__main__":
     unittest.main()
