@@ -14,7 +14,7 @@ Legacy `gpt-6.2-sol` multi-round review over-nitpicks ("sniffs") and wastes roun
 Use only: `gpt-6.3-astra` (standard, never `-fast`), `gemini-4-neon`, `claude-opus-5-5`, latest `claude-fable`.
 Never use `gpt-6.2-sol`, `gpt-6.1-terra`, or DeepSeek.
 
-Pick any available opposite-family approved model at `high` (never block on a single unavailable or rate-limited provider — automatically fall back to another available opposite-family model):
+Pick any available opposite-family approved model at `high` (if one provider is unavailable or rate-limited, automatically try another opposite-family model; if no opposite-family model has available quota, skip cross-family review and run a fresh same-model review instead without pausing to ask):
 - Author = Astra -> Reviewer = any available of `gemini-4-neon` (`antigravity`), `claude-opus-5-5` (`claudeAgent`), or latest `claude-fable` (`claudeAgent`)
 - Author = Claude -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`) or `gemini-4-neon` (`antigravity`)
 - Author = Gemini -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`), `claude-opus-5-5` (`claudeAgent`), or latest `claude-fable` (`claudeAgent`)
@@ -34,7 +34,7 @@ Run targeted covering checks first; never send broken code to review.
 
 Call `orchestrator_capabilities` once per thread if not already called. Launch both read-only delegates in parallel (`role: "review"`, `mode: "async"`):
 
-**Cold Read brief** (`gpt-6.3-astra`, `low`):
+**Cold Read brief** (any available approved model, `low`):
 ```
 Cold-read diff audit (READ ONLY).
 Inspect ONLY `git diff <base> [-- <paths>]`. You are not given the PR description.
@@ -44,7 +44,7 @@ Reply in <= 120 words:
 3. Whether any test assertions were changed or weakened.
 ```
 
-**Cross-Family Review brief** (opposite family, `high`):
+**Review brief** (opposite family at `high`, or fresh same-model review if no opposite-family quota is available):
 ```
 Blockers-only evidence-bar review (READ ONLY). Do not edit, commit, push, or start subagents.
 Repo: <abs path> Base: <sha> Intent: <1-2 sentences> Checks: <results>
