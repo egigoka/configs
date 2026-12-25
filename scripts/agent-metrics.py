@@ -103,12 +103,18 @@ def summarize_events(rows: list[dict]) -> dict:
                 "post_edit_fails": 0,
                 "post_edit_ms": [],
                 "secret_denies": 0,
+                "wait_denies": 0,
+                "hints": {},
             },
         )
         if r.get("session"):
             bucket["sessions"].add(r["session"])
         ev = r.get("event")
         cat = r.get("cat")
+        if ev in ("SessionStart", "PreToolUse"):
+            for hint in r.get("hints") or ():
+                if isinstance(hint, str) and hint:
+                    bucket["hints"][hint] = bucket["hints"].get(hint, 0) + 1
         if ev == "PreToolUse":
             bucket["pre_calls"] += 1
             if cat in bucket:
@@ -117,8 +123,11 @@ def summarize_events(rows: list[dict]) -> dict:
                 bucket["symbol_grep"] += 1
             if r.get("nudge") == "lsp":
                 bucket["nudges"] += 1
-            if r.get("decision") == "deny" and r.get("deny_kind", "secret") == "secret":
-                bucket["secret_denies"] += 1
+            if r.get("decision") == "deny":
+                if r.get("deny_kind", "secret") == "secret":
+                    bucket["secret_denies"] += 1
+                elif r.get("deny_kind") == "wait":
+                    bucket["wait_denies"] += 1
         elif ev in ("PostToolUse", "PostToolUseFailure"):
             if r.get("lsp_error"):
                 bucket["lsp_errors"] += 1
@@ -149,6 +158,8 @@ def summarize_events(rows: list[dict]) -> dict:
             "post_edit_fails": b["post_edit_fails"],
             "post_edit_avg_ms": avg_ms,
             "secret_denies": b["secret_denies"],
+            "wait_denies": b["wait_denies"],
+            "hints": dict(sorted(b["hints"].items())),
             "delegations": b["delegate"],
         }
     return summary
@@ -569,6 +580,9 @@ def cmd_report(args: argparse.Namespace) -> int:
         for h, s in event_summary.items():
             if s["nudges"] and not s["lsp"]:
                 print(f"- {h}: {s['nudges']} LSP tips, 0 LSP calls. Delete the tip if this repeats next week.")
+            if s.get("hints"):
+                parts = ", ".join(f"{k}={v}" for k, v in s["hints"].items())
+                print(f"- {h} guards: {parts}")
     else:
         print("\nNo hook events recorded for this selection.")
 

@@ -127,7 +127,7 @@ LOOP_BOUND_RE = re.compile(
     r"|\bexpr\s+\$?[A-Za-z_]\w*\s*[+-]\s*1\b",
     re.IGNORECASE,
 )
-FLEET_SSH_HOSTS = {
+DEFAULT_FLEET_SSH_HOSTS = {
     "hetzner", "hetznerw",
     "hostingby",
     "oracle",
@@ -135,8 +135,11 @@ FLEET_SSH_HOSTS = {
     "proxmoxt", "proxmoxlocal", "proxmoxw",
     "beyond", "beyondt", "beyondlocal", "beyondw", "beyondw1",
     "workt", "workw", "17t",
+    "fuckingm1", "fuckingm1t", "fuckingm1w",
     "oyanlocal",
 }
+FLEET_HOST_SUFFIX_RE = re.compile(r"(?:local|w\d*|[tw])$")
+SSH_HOST_LINE_RE = re.compile(r"(?i)^\s*Host\s+(.+)$")
 SSH_VALUE_FLAGS = set("bcDEeFIiJLlmOopQRSWwBP")
 POSIX_SHELL_RE = re.compile(r"^(?:(?:env\s+)?(?:[A-Za-z_]\w*=\S+\s+)*)?(?:/\S*/)?(?:ba|z|da|k)?sh\b")
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_]\w*=")
@@ -885,12 +888,65 @@ def _parse_ssh_segment(seg: str) -> tuple[str, list[str]]:
     return host.rsplit("@", 1)[-1].lower(), remote_args
 
 
+def _fleet_host_stem(alias: str) -> str:
+    stem = FLEET_HOST_SUFFIX_RE.sub("", alias.lower())
+    return stem if len(stem) >= 3 else alias.lower()
+
+
+def load_fleet_ssh_hosts() -> set[str]:
+    """Read fleet host aliases from fleet/SKILL.md and match network variants in ~/.ssh/config."""
+    hosts: set[str] = set()
+    home = Path.home()
+    candidates = (
+        Path(__file__).resolve().parents[1] / "opencode-macos/skills/fleet/SKILL.md",
+        home / ".claude/skills/fleet/SKILL.md",
+        home / ".gemini/config/skills/fleet/SKILL.md",
+    )
+    for skill in candidates:
+        try:
+            text = skill.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        in_hosts = False
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("## "):
+                if in_hosts:
+                    break
+                in_hosts = stripped.lower() == "## hosts"
+                continue
+            if in_hosts and stripped.startswith("|"):
+                first_col = stripped.split("|")[1].strip()
+                if first_col and not first_col.startswith("---") and first_col.lower() != "alias":
+                    for alias in re.findall(r"`([A-Za-z0-9_.-]+)`", first_col):
+                        hosts.add(alias.lower())
+        if hosts:
+            break
+    if not hosts:
+        hosts = set(DEFAULT_FLEET_SSH_HOSTS)
+    stems = {_fleet_host_stem(h) for h in hosts}
+    try:
+        ssh_cfg = (home / ".ssh/config").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        ssh_cfg = ""
+    for line in ssh_cfg.splitlines():
+        if m := SSH_HOST_LINE_RE.match(line):
+            for tok in m.group(1).split("#", 1)[0].split():
+                if any(ch in tok for ch in "*?!"):
+                    continue
+                low = tok.lower()
+                if _fleet_host_stem(low) in stems:
+                    hosts.add(low)
+    return hosts
+
+
 def maybe_ssh_heredoc_hint(tool_name: str, tool_args: dict) -> str:
     if not env_flag("AGENT_LOOP_SSH_HEREDOC_HINT", True) or tool_name.lower() not in SHELL_TOOLS:
         return ""
     cmd = extract_shell_command(tool_args)
     if "ssh" not in cmd or "<<" not in cmd:
         return ""
+    fleet_hosts = load_fleet_ssh_hosts()
     shell_text = strip_heredoc_bodies(cmd)
     segments = split_shell_segments(shell_text)
     prev_heredoc = False
@@ -898,7 +954,7 @@ def maybe_ssh_heredoc_hint(tool_name: str, tool_args: dict) -> str:
         piped_heredoc = sep_before == "|" and prev_heredoc
         seg_has_heredoc = bool(_unquoted_heredoc_openers(seg, False, False)[0])
         host, remote_args = _parse_ssh_segment(seg)
-        if host in FLEET_SSH_HOSTS:
+        if host in fleet_hosts:
             remote_cmd = " ".join(remote_args).strip()
             if not POSIX_SHELL_RE.match(remote_cmd):
                 remote_heredoc = bool(HEREDOC_OP_RE.search(remote_cmd))

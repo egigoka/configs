@@ -803,6 +803,31 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
                 self.assertEqual(bash("ssh-ok", cmd), {})
         self.assertEqual(bash("ssh-off", "ssh oracle <<'EOF'\nhi\nEOF", {"AGENT_LOOP_SSH_HEREDOC_HINT": "0"}), {})
 
+        # Dynamic fleet hosts include newly added fleet/SKILL.md hosts and ~/.ssh/config variants,
+        # while ignoring unrelated ~/.ssh/config hosts.
+        fake_home = self.dir / "ssh-home"
+        (fake_home / ".ssh").mkdir(parents=True)
+        (fake_home / ".ssh/config").write_text("Host fuckingm1w2\n  HostName 10.0.4.9\nHost thirdparty\n  HostName 1.2.3.4\n")
+        self.assertIn("'fuckingm1'", bash("ssh-dyn", "ssh fuckingm1 <<'EOF'\nls\nEOF", {"HOME": str(fake_home)}).get("hookSpecificOutput", {}).get("additionalContext", ""))
+        self.assertIn("'fuckingm1w2'", bash("ssh-dyn2", "ssh fuckingm1w2 <<'EOF'\nls\nEOF", {"HOME": str(fake_home)}).get("hookSpecificOutput", {}).get("additionalContext", ""))
+        self.assertEqual(bash("ssh-3p", "ssh thirdparty <<'EOF'\nls\nEOF", {"HOME": str(fake_home)}), {})
+
+    def test_report_summarizes_guard_hints_and_wait_denies(self):
+        mod = load_script(HOOK)
+        ws = self.dir / "multi-rep"
+        for name in ("a", "b"):
+            (ws / name / ".git").mkdir(parents=True)
+        self.hook_inproc(mod, "claude", "SessionStart", {"session_id": "g-1", "cwd": str(ws)})
+        self.hook_inproc(mod, "claude", "PreToolUse", {"session_id": "g-1", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "sleep 30; ls"}})
+        self.hook_inproc(mod, "claude", "PreToolUse", {"session_id": "g-1", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "while true; do sleep 5; done"}})
+        self.hook_inproc(mod, "claude", "PreToolUse", {"session_id": "g-1", "cwd": str(ws), "tool_name": "Bash", "tool_input": {"command": "ssh oracle <<'EOF'\nls\nEOF"}})
+        data = json.loads(self.metrics("report", "--repo", str(ws), "--json"))["events"]["claude"]
+        self.assertEqual(data["secret_denies"], 0)
+        self.assertEqual(data["wait_denies"], 1)
+        self.assertEqual(data["hints"], {"multi_repo": 1, "ssh_heredoc": 1, "wait_loop": 1, "wait_sleep": 1})
+        text = self.metrics("report", "--repo", str(ws))
+        self.assertIn("claude guards: multi_repo=1, ssh_heredoc=1, wait_loop=1, wait_sleep=1", text)
+
 
 if __name__ == "__main__":
     unittest.main()
