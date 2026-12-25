@@ -3,6 +3,9 @@
 
 Handles:
   - Secret-file read guard
+  - Multi-repo workspace hint at session start
+  - Foreground sleep / unbounded sleep-loop wait guard
+  - Fleet SSH heredoc (fish) hint
   - One-shot per-session Grep -> LSP / graphify nudge
   - Repo-local fast PostToolUse lint-as-prompt runner (.agent/post-edit.sh)
   - macOS iTerm2 agent status forwarding
@@ -106,6 +109,37 @@ LSP_LANGUAGES = (
 
 SHELL_GREP_RE = re.compile(r"(^|[;&|]\s*)(rg|grep|git\s+grep)\b")
 SHELL_GRAPHIFY_RE = re.compile(r"(^|[;&|]\s*)graphify\b")
+HEREDOC_OP_RE = re.compile(r"(?<!<)<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_.-]*))")
+SLEEP_BLOCK_MIN_SECONDS = 15.0
+SLEEP_UNIT_MULT = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+LEADING_SLEEP_RE = re.compile(
+    r"^(?:(?:export\s+)?[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\"|[^\s;&|]+)\s*(?:;|&&|\n)?\s*"
+    r"|cd\s+(?:'[^']*'|\"[^\"]*\"|[^\s;&|]+)\s*(?:;|&&|\n)\s*)*"
+    r"sleep\s+(\d+(?:\.\d+)?)([smhd]?)\b\s*(?:;|&&|\n)\s*[^#\s]",
+)
+SLEEP_LOOP_RE = re.compile(
+    r"(?:^|[;&|\n])\s*(?:while|until)\b[\s\S]*?\bdo\b[\s\S]*?\b(?:sleep|time\.sleep)\b[\s\S]*?\bdone\b"
+)
+LOOP_BOUND_RE = re.compile(
+    r"\b(?:g?timeout\s+(?:-|\d)|SECONDS\b|date\s+\+%s|deadline|max_wait|max_tries|max_attempts|max_iter|timeout_s)\b"
+    r"|\$\(\(\s*[A-Za-z_]\w*\s*[+-]\s*1\s*\)\)"
+    r"|\(\(\s*[A-Za-z_]\w*\s*(?:\+\+|--|\+=\s*\d|-=\s*\d)\s*\)\)"
+    r"|\bexpr\s+\$?[A-Za-z_]\w*\s*[+-]\s*1\b",
+    re.IGNORECASE,
+)
+FLEET_SSH_HOSTS = {
+    "hetzner", "hetznerw",
+    "hostingby",
+    "oracle",
+    "steamdeckt", "steamdecklocal", "steamdeckw",
+    "proxmoxt", "proxmoxlocal", "proxmoxw",
+    "beyond", "beyondt", "beyondlocal", "beyondw", "beyondw1",
+    "workt", "workw", "17t",
+    "oyanlocal",
+}
+SSH_VALUE_FLAGS = set("bcDEeFIiJLlmOopQRSWwBP")
+POSIX_SHELL_RE = re.compile(r"^(?:(?:env\s+)?(?:[A-Za-z_]\w*=\S+\s+)*)?(?:/\S*/)?(?:ba|z|da|k)?sh\b")
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_]\w*=")
 PATCH_FILE_RE = re.compile(r"^\*\*\*\s+(?:Update|Add)\s+File:\s+(.+)$", re.MULTILINE)
 DECL_SYMBOL_RE = re.compile(
     r"^(?:func|def|class|struct|enum|protocol|interface|type|fn|trait|impl|actor|extension|procedure|function|процедура|функция)\s+([^\W\d]\w+)$",
@@ -619,6 +653,22 @@ def forward_iterm2(harness: str, norm: dict, payload: dict) -> None:
 EDIT_INTENT_RE = re.compile(r"write|edit|patch|replace|apply|rename", re.IGNORECASE)
 
 
+def child_git_repos(cwd: str) -> list[Path]:
+    """Direct non-hidden child git repos when cwd is a multi-repo workspace root."""
+    if not cwd:
+        return []
+    base = Path(cwd)
+    if not base.is_dir() or find_git_root(base) is not None:
+        return []
+    try:
+        return sorted(
+            p for p in base.iterdir()
+            if p.is_dir() and not p.name.startswith(".") and (p / ".git").exists()
+        )[:12]
+    except OSError:
+        return []
+
+
 def git_roots_under(cwd: str) -> list[Path]:
     """The repo containing cwd, or its direct child repos when cwd is a multi-repo
     workspace root (e.g. ~/Developer/pomodorough holds six repos, none at the top)."""
@@ -626,10 +676,240 @@ def git_roots_under(cwd: str) -> list[Path]:
     root = find_git_root(base)
     if root is not None:
         return [root]
+    return child_git_repos(cwd)
+
+
+def extract_shell_command(tool_args: dict) -> str:
+    return str(tool_args.get("command") or tool_args.get("CommandLine") or tool_args.get("cmd") or "")
+
+
+def is_background_shell(tool_args: dict) -> bool:
+    if tool_args.get("run_in_background") or tool_args.get("IsDaemon"):
+        return True
+    wait_ms = tool_args.get("WaitMsBeforeAsync")
+    return isinstance(wait_ms, (int, float)) and 0 < wait_ms <= 2000
+
+
+def _unquoted_heredoc_openers(line: str, in_single: bool, in_double: bool) -> tuple[list[tuple[str, bool]], bool, bool]:
+    openers: list[tuple[str, bool]] = []
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if in_single:
+            in_single = ch != "'"
+            i += 1
+        elif in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            else:
+                in_double = ch != '"'
+                i += 1
+        elif ch == "\\" and i + 1 < n:
+            i += 2
+        elif ch in "'\"":
+            in_single, in_double = ch == "'", ch == '"'
+            i += 1
+        elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+            break
+        elif ch == "<" and i + 1 < n and line[i + 1] == "<":
+            if (i > 0 and line[i - 1] == "<") or (i + 2 < n and line[i + 2] == "<"):
+                i += 1
+                continue
+            if m := HEREDOC_OP_RE.match(line, i):
+                if delim := (m.group(2) or m.group(3) or m.group(4) or ""):
+                    openers.append((delim, bool(m.group(1))))
+                i = m.end()
+            else:
+                i += 2
+        else:
+            i += 1
+    return openers, in_single, in_double
+
+
+def strip_heredoc_bodies(cmd: str) -> str:
+    """Drop lines inside unquoted shell heredoc bodies so embedded scripts are not scanned."""
+    kept: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    in_single = in_double = False
+    for raw_line in cmd.splitlines():
+        if pending:
+            delim, strip_tabs = pending[0]
+            if (raw_line.lstrip("\t") if strip_tabs else raw_line) == delim:
+                pending.pop(0)
+            continue
+        kept.append(raw_line)
+        openers, in_single, in_double = _unquoted_heredoc_openers(raw_line, in_single, in_double)
+        pending.extend(openers)
+    return "\n".join(kept)
+
+
+def split_shell_segments(text: str) -> list[tuple[str, str]]:
+    """Split shell text into (segment, separator_before) pairs outside quotes."""
+    segments: list[tuple[str, str]] = []
+    buf: list[str] = []
+    sep_before, in_single, in_double = "", False, False
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if not in_single and ch == "\\" and i + 1 < n:
+            buf.append(text[i : i + 2])
+            i += 2
+            continue
+        if in_single or in_double:
+            buf.append(ch)
+            if (in_single and ch == "'") or (in_double and ch == '"'):
+                in_single = in_double = False
+            i += 1
+        elif ch in "'\"":
+            in_single, in_double = ch == "'", ch == '"'
+            buf.append(ch)
+            i += 1
+        elif ch in ";\n|" or (ch == "&" and i + 1 < n and text[i + 1] == "&"):
+            sep = text[i : i + 2] if (ch in "&|" and i + 1 < n and text[i + 1] == ch) else ch
+            if seg := "".join(buf).strip():
+                segments.append((seg, sep_before))
+            buf, sep_before = [], sep
+            i += len(sep)
+        else:
+            buf.append(ch)
+            i += 1
+    if tail := "".join(buf).strip():
+        segments.append((tail, sep_before))
+    return segments
+
+
+def maybe_multi_repo_hint(norm: dict, state: dict) -> str:
+    if not env_flag("AGENT_LOOP_MULTI_REPO_HINT", True) or state.get("multi_repo_hinted"):
+        return ""
+    repos = child_git_repos(norm["cwd"])
+    if len(repos) < 2:
+        return ""
+    state["multi_repo_hinted"] = True
+    names = ", ".join(p.name for p in repos)
+    return (
+        f"Multi-repo workspace (not a git repo itself): {names}. "
+        "For PR tools (pull_request_read, link_pull_request, watch_pull_request), pass full `url` "
+        "or both `host` and `repository` (`owner/repo`). "
+        "`pull_request_create` cannot pick a child repo here; run `gh pr create` inside the child repo "
+        "(or with `-R owner/repo`) and then `link_pull_request`."
+    )
+
+
+def check_wait_guard(tool_name: str, tool_args: dict) -> tuple[str, str, str]:
+    """Return (decision, kind, message) for blocking foreground sleep or unbounded sleep loops."""
+    if not env_flag("AGENT_LOOP_WAIT_GUARD", True) or tool_name.lower() not in SHELL_TOOLS:
+        return "allow", "", ""
+    if is_background_shell(tool_args):
+        return "allow", "", ""
+    cmd = extract_shell_command(tool_args)
+    if not cmd or "sleep" not in cmd:
+        return "allow", "", ""
+    shell_text = strip_heredoc_bodies(cmd).strip()
+    if not shell_text:
+        return "allow", "", ""
+    if m := LEADING_SLEEP_RE.match(shell_text):
+        seconds = float(m.group(1)) * SLEEP_UNIT_MULT[m.group(2)]
+        if seconds >= SLEEP_BLOCK_MIN_SECONDS:
+            raw_dur = f"{m.group(1)}{m.group(2)}"
+            return (
+                "deny",
+                "wait_sleep",
+                f"Blocked: foreground `sleep {raw_dur}` before another command stalls the turn "
+                "(and Claude Code blocks it). Run the wait in the background "
+                "(`run_in_background` / `Monitor` / async task) or wait on a real condition/event.",
+            )
+    if SLEEP_LOOP_RE.search(shell_text) and not LOOP_BOUND_RE.search(shell_text) and not re.search(r"\bdone\s*&(?!&)", shell_text):
+        return (
+            "allow",
+            "wait_loop",
+            "Wait guard: unbounded foreground sleep loop detected. Add a time limit "
+            "(e.g. `SECONDS` deadline or `timeout`) or run it in the background "
+            "(`run_in_background` / `Monitor`) so it does not stall the turn.",
+        )
+    return "allow", "", ""
+
+
+def _parse_ssh_segment(seg: str) -> tuple[str, list[str]]:
     try:
-        return sorted(p for p in base.iterdir() if p.is_dir() and (p / ".git").exists())[:12]
-    except OSError:
-        return []
+        tokens = shlex.split(seg)
+    except ValueError:
+        tokens = seg.split()
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if ENV_ASSIGN_RE.match(tok) or tok in ("env", "command", "nohup"):
+            idx += 1
+        elif tok in ("timeout", "gtimeout"):
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                if tokens[idx] in ("-k", "-s", "--kill-after", "--signal") and idx + 1 < len(tokens):
+                    idx += 2
+                else:
+                    idx += 1
+            if idx < len(tokens):
+                idx += 1
+        else:
+            break
+    if idx >= len(tokens) or os.path.basename(tokens[idx]) != "ssh":
+        return "", []
+    idx += 1
+    host = ""
+    remote_args: list[str] = []
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if not host:
+            if tok == "--":
+                idx += 1
+                if idx < len(tokens):
+                    host = tokens[idx]
+                    idx += 1
+                continue
+            if tok.startswith("-") and len(tok) > 1:
+                flag = tok[1]
+                idx += 2 if (len(tok) == 2 and flag in SSH_VALUE_FLAGS) else 1
+                continue
+            if tok.startswith("<") or tok.startswith(">") or re.match(r"^\d+[<>]", tok):
+                idx += 2 if (tok in ("<<", "<<-", "<", ">", ">>") and idx + 1 < len(tokens)) else 1
+                continue
+            host = tok
+            idx += 1
+        else:
+            if tok.startswith("<<") or tok.startswith(">") or re.match(r"^\d+[<>]", tok):
+                if tok in ("<<", "<<-", ">", ">>", "<") and idx + 1 < len(tokens):
+                    idx += 2
+                else:
+                    idx += 1
+                continue
+            remote_args.append(tok)
+            idx += 1
+    return host.rsplit("@", 1)[-1].lower(), remote_args
+
+
+def maybe_ssh_heredoc_hint(tool_name: str, tool_args: dict) -> str:
+    if not env_flag("AGENT_LOOP_SSH_HEREDOC_HINT", True) or tool_name.lower() not in SHELL_TOOLS:
+        return ""
+    cmd = extract_shell_command(tool_args)
+    if "ssh" not in cmd or "<<" not in cmd:
+        return ""
+    shell_text = strip_heredoc_bodies(cmd)
+    segments = split_shell_segments(shell_text)
+    prev_heredoc = False
+    for seg, sep_before in segments:
+        piped_heredoc = sep_before == "|" and prev_heredoc
+        seg_has_heredoc = bool(_unquoted_heredoc_openers(seg, False, False)[0])
+        host, remote_args = _parse_ssh_segment(seg)
+        if host in FLEET_SSH_HOSTS:
+            remote_cmd = " ".join(remote_args).strip()
+            if not POSIX_SHELL_RE.match(remote_cmd):
+                remote_heredoc = bool(HEREDOC_OP_RE.search(remote_cmd))
+                if seg_has_heredoc or piped_heredoc or remote_heredoc:
+                    return (
+                        f"SSH heredoc tip: fleet host '{host}' uses fish as its login shell, "
+                        "which rejects heredocs (`<<`) and POSIX syntax. Pipe scripts into "
+                        f"`ssh ... {host} 'bash -s' <<'EOF'` instead."
+                    )
+        prev_heredoc = seg_has_heredoc or piped_heredoc
+    return ""
 
 
 def recently_modified_git_files(cwd: str, window_s: float = 6.0) -> list[str]:
@@ -771,10 +1051,10 @@ def format_response(harness: str, event: str, decision: str, reason: str, contex
             }
         return {}
 
-    if event == "PostToolUse" and joined:
+    if event in ("PostToolUse", "SessionStart") and joined:
         return {
             "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
+                "hookEventName": event,
                 "additionalContext": joined,
             }
         }
@@ -786,9 +1066,11 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
     event = norm["event"]
     category = classify_tool(norm["tool_name"], norm["tool_args"])
     decision = "allow"
+    deny_kind = ""
     reason = ""
     context_msgs: list[str] = []
     nudge_fired = False
+    hints_fired: list[str] = []
     grep_symbol = ""
     grep_paths: list[str] = []
     grep_glob = ""
@@ -809,6 +1091,7 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
         for p in norm["paths"]:
             if is_denied_secret_path(p):
                 decision = "deny"
+                deny_kind = "secret"
                 reason = f"Reading '{p}' is blocked by global secret-file policy."
                 break
 
@@ -818,18 +1101,52 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
             state = load_session_state(harness, norm["session_id"])
             dirty_state = False
 
-            if event == "PreToolUse":
-                if category == "lsp":
-                    state["lsp_calls"] = int(state.get("lsp_calls", 0)) + 1
+            def emit_context(msg: str) -> None:
+                nonlocal dirty_state
+                if not msg:
+                    return
+                if harness == "antigravity":
+                    state.setdefault("queued", []).append(msg)
                     dirty_state = True
-                nudge = maybe_lsp_nudge(norm, category, state, grep_symbol, grep_paths, grep_glob, grep_type)
-                if nudge:
-                    nudge_fired = True
+                else:
+                    context_msgs.append(msg)
+
+            if event == "SessionStart" and harness != "opencode":
+                mr_hint = maybe_multi_repo_hint(norm, state)
+                if mr_hint:
+                    hints_fired.append("multi_repo")
                     dirty_state = True
-                    if harness == "antigravity":
-                        state.setdefault("queued", []).append(nudge)
-                    else:
-                        context_msgs.append(nudge)
+                    emit_context(mr_hint)
+
+            elif event == "PreToolUse":
+                if harness == "opencode":
+                    mr_hint = maybe_multi_repo_hint(norm, state)
+                    if mr_hint:
+                        hints_fired.append("multi_repo")
+                        dirty_state = True
+                        emit_context(mr_hint)
+                wait_dec, wait_kind, wait_msg = check_wait_guard(norm["tool_name"], norm["tool_args"])
+                if wait_dec == "deny":
+                    decision = "deny"
+                    deny_kind = "wait"
+                    reason = wait_msg
+                    hints_fired.append(wait_kind)
+                else:
+                    if wait_msg:
+                        hints_fired.append(wait_kind)
+                        emit_context(wait_msg)
+                    ssh_hint = maybe_ssh_heredoc_hint(norm["tool_name"], norm["tool_args"])
+                    if ssh_hint:
+                        hints_fired.append("ssh_heredoc")
+                        emit_context(ssh_hint)
+                    if category == "lsp":
+                        state["lsp_calls"] = int(state.get("lsp_calls", 0)) + 1
+                        dirty_state = True
+                    nudge = maybe_lsp_nudge(norm, category, state, grep_symbol, grep_paths, grep_glob, grep_type)
+                    if nudge:
+                        nudge_fired = True
+                        dirty_state = True
+                        emit_context(nudge)
 
             elif event in ("PostToolUse", "PostToolUseFailure") and category == "lsp" and norm["tool_error"]:
                 state["lsp_errors"] = int(state.get("lsp_errors", 0)) + 1
@@ -844,11 +1161,7 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
                 targets = norm["paths"] if category == "edit" else recently_modified_git_files(norm["cwd"])
                 post_edit_ok, post_edit_ms, lint_msg = run_post_edit_check(targets, norm["cwd"])
                 if lint_msg:
-                    if harness == "antigravity":
-                        state.setdefault("queued", []).append(lint_msg)
-                        dirty_state = True
-                    else:
-                        context_msgs.append(lint_msg)
+                    emit_context(lint_msg)
 
             elif event == "PreInvocation" and harness == "antigravity":
                 queued = state.get("queued") or []
@@ -873,12 +1186,16 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
             "cat": category,
             "decision": decision,
         }
+        if deny_kind:
+            record["deny_kind"] = deny_kind
         if category == "grep" and event == "PreToolUse":
             record["grep_kind"] = "symbol" if grep_symbol else "text"
         if category == "lsp" and event in ("PostToolUse", "PostToolUseFailure") and norm["tool_error"]:
             record["lsp_error"] = True
         if nudge_fired:
             record["nudge"] = "lsp"
+        if hints_fired:
+            record["hints"] = hints_fired
         if post_edit_ok is not None:
             record["post_edit_ok"] = post_edit_ok
             record["post_edit_ms"] = post_edit_ms

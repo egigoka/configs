@@ -117,7 +117,7 @@ def summarize_events(rows: list[dict]) -> dict:
                 bucket["symbol_grep"] += 1
             if r.get("nudge") == "lsp":
                 bucket["nudges"] += 1
-            if r.get("decision") == "deny":
+            if r.get("decision") == "deny" and r.get("deny_kind", "secret") == "secret":
                 bucket["secret_denies"] += 1
         elif ev in ("PostToolUse", "PostToolUseFailure"):
             if r.get("lsp_error"):
