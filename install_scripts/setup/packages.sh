@@ -150,11 +150,21 @@ install_command_line_tools() {
 }
 
 find_homebrew() {
-  command -v brew || ls /opt/homebrew/bin/brew /usr/local/bin/brew 2>/dev/null | head -1
+  local path
+  if command -v brew 2>/dev/null; then
+    return 0
+  fi
+  for path in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+    if [ -x "$path" ]; then
+      printf '%s\n' "$path"
+      return 0
+    fi
+  done
+  return 1
 }
 
 install_homebrew() {
-  local brew_path installer result
+  local brew_path installer result shellenv
   brew_path=$(find_homebrew)
   if [ -z "$brew_path" ]; then
     installer=$(mktemp) || return
@@ -167,13 +177,16 @@ install_homebrew() {
     brew_path=$(find_homebrew)
   fi
   [ -n "$brew_path" ] || return 1
-  eval "$("$brew_path" shellenv bash)"
+  shellenv=$("$brew_path" shellenv bash) || return
+  eval "$shellenv"
 }
 
 # Skip apps installed outside Homebrew: their casks refuse to overwrite them.
 install_macos_casks() {
-  [ -d /Applications/Karabiner-Elements.app ] || install_if_missing karabiner-elements || return
-  [ -d /Applications/Ting.app ] || install_if_missing egigoka/cask-notinbrew/ting
+  local apps_dir="${MACOS_APPLICATIONS_DIR:-/Applications}" status=0
+  [ -d "$apps_dir/Karabiner-Elements.app" ] || install_if_missing karabiner-elements || status=1
+  [ -d "$apps_dir/Ting.app" ] || install_if_missing egigoka/cask-notinbrew/ting || status=1
+  return "$status"
 }
 
 prepare_host_packages() {

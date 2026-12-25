@@ -75,6 +75,29 @@ class MacosBootstrapTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("Some macOS apps were not installed", result.stderr)
 
+    def test_brew_shellenv_failure_propagates(self):
+        result = self.run_shell("""
+            printf '#!/bin/bash\\nexit 7\\n' >"$HOME/brew"; chmod +x "$HOME/brew"
+            xcode-select() { return 0; }
+            find_homebrew() { echo "$HOME/brew"; }
+            prepare_host_packages
+        """)
+        self.assertEqual(result.returncode, 7)
+        self.assertNotIn("casks", result.stdout)
+
+    def test_karabiner_failure_still_attempts_ting(self):
+        result = self.run_shell(f"""
+            source "{MODULE}"
+            MACOS_APPLICATIONS_DIR="$HOME/Apps"
+            install_if_missing() {{ echo "install:$1"; [ "$1" != "karabiner-elements" ]; }}
+            install_macos_casks
+        """)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.splitlines(), [
+            "install:karabiner-elements",
+            "install:egigoka/cask-notinbrew/ting",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
