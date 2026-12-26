@@ -584,3 +584,7 @@ set -gx PATH $PATH /Users/egigoka/.cache/lm-studio/bin
 # End of LM Studio CLI section
 
 export PATH="$PATH:$HOME/.local/bin"
+
+
+# Added by Antigravity CLI installer
+set -gx PATH "/Users/egigoka/.local/bin" $PATH

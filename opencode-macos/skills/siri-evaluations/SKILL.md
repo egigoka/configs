@@ -1,6 +1,6 @@
 ---
-argument-hint: "[write | run | analyze]"
 name: siri-evaluations
+argument-hint: "[write | run | analyze]"
 description: "Write, run, and analyze SiriEvaluations tests that measure how Siri chooses and fills in an app's App Intents; explain failing scenarios."
 ---
 SiriEvaluations tests how Siri uses an app's App Intents. A test describes what a user says to Siri,
