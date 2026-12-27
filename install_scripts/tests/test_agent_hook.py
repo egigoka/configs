@@ -834,14 +834,32 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         for name in ("alpha", "beta"):
             (ws / name / ".git").mkdir(parents=True)
 
-        # OpenCode execute calling pull_request_create in multi-repo parent -> deny.
-        oc_deny = self.hook_inproc(
-            mod, "opencode", "PreToolUse",
-            {"sessionID": "mp-1", "cwd": str(ws), "tool": "execute",
-             "input": {"code": "var pr = await t3.pull_request_create(prArgs); return pr;"}},
-        )
-        self.assertEqual(oc_deny["decision"], "deny")
-        self.assertIn("gh pr create", oc_deny["reason"])
+        # OpenCode execute calling pull_request_create (direct or destructured) -> deny; typeof probe -> allow.
+        for code in (
+            "var pr = await t3.pull_request_create(prArgs); return pr;",
+            "const {pull_request_create} = t; return await pull_request_create(prArgs);",
+            "const {pull_request_create: mkPr} = t; return await mkPr(prArgs);",
+            "return await t.pull_request_read({number: 7});",
+            "return await t.ci_logs({number: 7});",
+        ):
+            with self.subTest(oc_deny=code):
+                oc_deny = self.hook_inproc(
+                    mod, "opencode", "PreToolUse",
+                    {"sessionID": "mp-1", "cwd": str(ws), "tool": "execute", "input": {"code": code}},
+                )
+                self.assertEqual(oc_deny["decision"], "deny")
+
+        for code in (
+            "return typeof t.pull_request_create;",
+            'return await t.pull_request_read({url: "https://github.com/o/alpha/pull/7"});',
+            "return await t.pull_request_read({...opts, number: 7});",
+        ):
+            with self.subTest(oc_allow=code):
+                oc_allow = self.hook_inproc(
+                    mod, "opencode", "PreToolUse",
+                    {"sessionID": "mp-1", "cwd": str(ws), "tool": "execute", "input": {"code": code}},
+                )
+                self.assertEqual(oc_allow["decision"], "allow")
 
         # Same call inside a real git repo -> allow.
         oc_ok = self.hook_inproc(
@@ -851,7 +869,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         )
         self.assertEqual(oc_ok["decision"], "allow")
 
-        # Claude direct MCP pull_request_create and tool_call without url -> deny.
+        # Claude direct MCP pull_request_create and tool_call without url (including merge/review/respond) -> deny.
         cl_create = self.hook_inproc(
             mod, "claude", "PreToolUse",
             {"session_id": "mp-3", "cwd": str(ws), "tool_name": "mcp__t3-code__pull_request_create",
@@ -859,12 +877,14 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         )
         self.assertEqual(cl_create["hookSpecificOutput"]["permissionDecision"], "deny")
 
-        cl_read_bad = self.hook_inproc(
-            mod, "claude", "PreToolUse",
-            {"session_id": "mp-3", "cwd": str(ws), "tool_name": "mcp__t3-code__tool_call",
-             "tool_input": {"name": "pull_request_read", "arguments": {"number": 7}}},
-        )
-        self.assertEqual(cl_read_bad["hookSpecificOutput"]["permissionDecision"], "deny")
+        for pr_tool in ("pull_request_read", "pull_request_merge", "pull_request_respond", "pull_request_review"):
+            with self.subTest(pr_tool=pr_tool):
+                cl_bad = self.hook_inproc(
+                    mod, "claude", "PreToolUse",
+                    {"session_id": "mp-3", "cwd": str(ws), "tool_name": "mcp__t3-code__tool_call",
+                     "tool_input": {"name": pr_tool, "arguments": {"number": 7}}},
+                )
+                self.assertEqual(cl_bad["hookSpecificOutput"]["permissionDecision"], "deny")
 
         # Passing url or repository -> allow.
         cl_read_ok = self.hook_inproc(
@@ -896,14 +916,29 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         fresh = dict(wait_payload, tool_input={"taskIds": ["cm_alive99999"]})
         self.assertEqual(self.hook_inproc(mod, "claude", "PreToolUse", fresh), {})
 
-        # OpenCode execute (including Promise.allSettled taskNotFound flag + variable array) also blocks re-wait.
-        oc_code = 'var ids = ["cm_ocdead7777"]; return await Promise.allSettled([T.t3_background_wait({taskIds: ids})]);'
+        # OpenCode execute (including ES6 shorthand {taskIds} + single-wait Promise.allSettled) blocks re-wait.
+        oc_code = 'const taskIds = ["cm_ocdead7777"]; return await Promise.allSettled([T.t3_background_wait({taskIds})]);'
         oc_base = {"sessionID": "sw-oc", "cwd": str(self.repo), "tool": "execute", "input": {"code": oc_code}}
         self.assertEqual(self.hook_inproc(mod, "opencode", "PreToolUse", oc_base)["decision"], "allow")
-        self.hook_inproc(mod, "opencode", "PostToolUse", dict(oc_base, status="completed", taskNotFound=True))
+        self.hook_inproc(mod, "opencode", "PostToolUse", dict(oc_base, status="completed", taskNotFound="partial"))
         oc_retry = self.hook_inproc(mod, "opencode", "PreToolUse", oc_base)
         self.assertEqual(oc_retry["decision"], "deny")
         self.assertIn("cm_ocdead7777", oc_retry["reason"])
+
+        # Mixed Promise.allSettled with multiple t3_background_wait calls and partial failure must NOT poison live IDs.
+        mixed_code = (
+            'return await Promise.allSettled(['
+            'T.t3_background_wait({taskIds:["cm_dead000001"]}), '
+            'T.t3_background_wait({taskIds:["cm_live123456"]})]);'
+        )
+        mixed_base = {"sessionID": "sw-mix", "cwd": str(self.repo), "tool": "execute", "input": {"code": mixed_code}}
+        self.hook_inproc(mod, "opencode", "PostToolUse", dict(mixed_base, status="completed", taskNotFound="partial"))
+        live_retry = self.hook_inproc(
+            mod, "opencode", "PreToolUse",
+            {"sessionID": "sw-mix", "cwd": str(self.repo), "tool": "execute",
+             "input": {"code": 'return await T.t3_background_wait({taskIds:["cm_live123456"]})'}},
+        )
+        self.assertEqual(live_retry["decision"], "allow")
 
     def test_post_edit_skips_markdown_and_reports_git_pre_push_summary(self):
         agent_dir = self.repo / ".agent"

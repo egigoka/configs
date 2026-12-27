@@ -103,9 +103,25 @@ POST_EDIT_SKIP_EXTENSIONS = {
 MULTI_REPO_PR_TOOLS = {
     "pull_request_create", "pull_request_read", "pull_request_list",
     "pull_request_comments", "pull_request_comment", "pull_request_update",
-    "watch_pull_request", "link_pull_request", "ci_logs", "ci_rerun",
+    "pull_request_merge", "pull_request_respond", "pull_request_review",
+    "watch_pull_request", "unwatch_pull_request",
+    "link_pull_request", "link_pull_requests",
+    "unlink_pull_request", "unlink_pull_requests",
+    "ci_logs", "ci_rerun",
 }
-EXECUTE_PR_CREATE_RE = re.compile(r"""(?:\.\s*|\[\s*["']|name["']?\s*:\s*["'])pull_request_create\b""")
+MULTI_REPO_PR_NON_CREATE = MULTI_REPO_PR_TOOLS - {"pull_request_create"}
+EXECUTE_PR_CREATE_RE = re.compile(
+    r"""(?:\.\s*|\[\s*["'])pull_request_create(?:["']\s*\])?\s*\("""
+    r"""|name["']?\s*:\s*["']pull_request_create["']"""
+    r"""|(?<!function\s)\bpull_request_create\s*\("""
+)
+EXECUTE_PR_CREATE_ALIAS_RE = re.compile(r"""\bpull_request_create\s*:\s*([A-Za-z_$]\w*)""")
+EXECUTE_PR_CALL_RE = re.compile(
+    r"""(?:(?:\.\s*|\[\s*["']|(?<!function\s)\b)("""
+    + "|".join(sorted(MULTI_REPO_PR_NON_CREATE))
+    + r""")(?:["']\s*\])?\s*\(\s*(?:\{([\s\S]*?)\})?\s*\))"""
+)
+EXECUTE_PR_CONTEXT_KEY_RE = re.compile(r"""(?:\.\.\.|["']?\b(?:url|urls|repository|host)\b["']?\s*(?::|,|\}|$))""")
 EXECUTE_BG_WAIT_RE = re.compile(r"""\bt3_background_wait\s*\(\s*\{([\s\S]*?)\}""")
 EXECUTE_TASK_IDS_RE = re.compile(r"""taskIds["']?\s*:\s*\[([^\]]*)\]""")
 TASK_ID_LITERAL_RE = re.compile(r"""["']([A-Za-z0-9_-]{6,})["']""")
@@ -341,6 +357,15 @@ def extract_mcp_call(tool_name: str, tool_args: dict) -> tuple[str, dict]:
     return low, tool_args
 
 
+def execute_calls_pr_create(code: str) -> bool:
+    if EXECUTE_PR_CREATE_RE.search(code):
+        return True
+    for m in EXECUTE_PR_CREATE_ALIAS_RE.finditer(code):
+        if re.search(rf"\b{re.escape(m.group(1))}\s*\(", code):
+            return True
+    return False
+
+
 def check_multi_repo_mcp_guard(tool_name: str, tool_args: dict, cwd: str) -> tuple[str, str]:
     """Block multi-repo MCP PR calls that will fail because cwd has no top-level git repo."""
     if not cwd or not env_flag("AGENT_LOOP_SHELL_GUARDS", True):
@@ -359,8 +384,16 @@ def check_multi_repo_mcp_guard(tool_name: str, tool_args: dict, cwd: str) -> tup
     )
     if (tool_name or "").lower() == "execute":
         code = str(tool_args.get("code") or "")
-        if EXECUTE_PR_CREATE_RE.search(code):
+        if execute_calls_pr_create(code):
             return "multi_repo_pr_create", pr_create_msg
+        for m in EXECUTE_PR_CALL_RE.finditer(code):
+            fn_name, obj_body = m.group(1), m.group(2) or ""
+            if not EXECUTE_PR_CONTEXT_KEY_RE.search(obj_body):
+                return (
+                    "multi_repo_pr_args",
+                    f"Current directory is a multi-repo parent ({names}) with no top-level remote. "
+                    f"Pass full `url` (or `host` and `repository`) to `{fn_name}`.",
+                )
         return "", ""
     mcp_name, mcp_args = extract_mcp_call(tool_name, tool_args)
     if mcp_name == "pull_request_create":
@@ -375,30 +408,44 @@ def check_multi_repo_mcp_guard(tool_name: str, tool_args: dict, cwd: str) -> tup
     return "", ""
 
 
-def extract_bg_wait_task_ids(tool_name: str, tool_args: dict) -> list[str]:
-    """Extract task IDs passed to t3_background_wait directly, via tool_call, or inside execute."""
-    found: list[str] = []
+def extract_bg_wait_calls(tool_name: str, tool_args: dict) -> list[list[str]]:
+    """Return one task-ID list per t3_background_wait invocation in this tool call."""
+    calls: list[list[str]] = []
     if (tool_name or "").lower() == "execute":
         code = str(tool_args.get("code") or "")
         for match in EXECUTE_BG_WAIT_RE.finditer(code):
             body = match.group(1)
+            ids: list[str] = []
             inline = list(EXECUTE_TASK_IDS_RE.finditer(body))
             if inline:
                 for ids_match in inline:
-                    found.extend(TASK_ID_LITERAL_RE.findall(ids_match.group(1)))
-            elif var_match := re.search(r"""taskIds["']?\s*:\s*([A-Za-z_$]\w*)""", body):
-                var_name = var_match.group(1)
-                if assign := re.search(rf"\b{re.escape(var_name)}\s*=\s*\[([^\]]*)\]", code):
-                    found.extend(TASK_ID_LITERAL_RE.findall(assign.group(1)))
+                    ids.extend(TASK_ID_LITERAL_RE.findall(ids_match.group(1)))
+            else:
+                var_name = ""
+                if var_match := re.search(r"""taskIds["']?\s*:\s*([A-Za-z_$]\w*)""", body):
+                    var_name = var_match.group(1)
+                elif re.search(r"""\btaskIds\b(?!\s*:)""", body):
+                    var_name = "taskIds"
+                if var_name:
+                    if assign := re.search(rf"\b{re.escape(var_name)}\s*=\s*\[([^\]]*)\]", code):
+                        ids.extend(TASK_ID_LITERAL_RE.findall(assign.group(1)))
+            calls.append(list(dict.fromkeys(ids)))
     else:
         mcp_name, mcp_args = extract_mcp_call(tool_name, tool_args)
         if mcp_name == "t3_background_wait":
+            ids = []
             raw_ids = mcp_args.get("taskIds")
             if isinstance(raw_ids, list):
-                found.extend(str(x) for x in raw_ids if isinstance(x, str) and x)
+                ids.extend(str(x) for x in raw_ids if isinstance(x, str) and x)
             elif isinstance(mcp_args.get("taskId"), str) and mcp_args["taskId"]:
-                found.append(mcp_args["taskId"])
-    return list(dict.fromkeys(found))
+                ids.append(mcp_args["taskId"])
+            calls.append(list(dict.fromkeys(ids)))
+    return calls
+
+
+def extract_bg_wait_task_ids(tool_name: str, tool_args: dict) -> list[str]:
+    """Extract all task IDs passed to t3_background_wait directly, via tool_call, or inside execute."""
+    return list(dict.fromkeys(tid for call_ids in extract_bg_wait_calls(tool_name, tool_args) for tid in call_ids))
 
 
 def find_git_root(start: Path) -> Path | None:
@@ -711,11 +758,19 @@ def normalize_event(harness: str, cli_event: str, payload: dict) -> dict:
         elif event == "PostToolUseFailure":
             tool_error = "error"
 
-    task_not_found = bool(payload.get("taskNotFound")) or ("task_not_found" in tool_error.lower())
+    raw_tnf = payload.get("taskNotFound")
+    if isinstance(raw_tnf, str) and raw_tnf in ("all", "partial"):
+        task_not_found = raw_tnf
+    elif raw_tnf:
+        task_not_found = "all"
+    elif "task_not_found" in tool_error.lower():
+        task_not_found = "all"
+    else:
+        task_not_found = ""
     if not task_not_found and harness in ("claude", "codex"):
         resp_text = json.dumps(payload.get("tool_response") or "", ensure_ascii=False)
         if "task_not_found" in resp_text.lower():
-            task_not_found = True
+            task_not_found = "all"
 
     return {
         "harness": harness,
@@ -1450,13 +1505,16 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
 
             elif event in ("PostToolUse", "PostToolUseFailure"):
                 if norm["task_not_found"]:
-                    dead_ids = list(state.get("dead_task_ids") or [])
-                    new_dead = extract_bg_wait_task_ids(norm["tool_name"], norm["tool_args"])
-                    if new_dead:
-                        merged = list(dict.fromkeys([*dead_ids, *new_dead]))[-64:]
-                        if merged != dead_ids:
-                            state["dead_task_ids"] = merged
-                            dirty_state = True
+                    wait_calls = extract_bg_wait_calls(norm["tool_name"], norm["tool_args"])
+                    # Avoid poisoning live IDs when multiple waits ran in Promise.allSettled with partial failure.
+                    if norm["task_not_found"] == "all" or len(wait_calls) == 1:
+                        new_dead = list(dict.fromkeys(tid for call_ids in wait_calls for tid in call_ids))
+                        if new_dead:
+                            dead_ids = list(state.get("dead_task_ids") or [])
+                            merged = list(dict.fromkeys([*dead_ids, *new_dead]))[-64:]
+                            if merged != dead_ids:
+                                state["dead_task_ids"] = merged
+                                dirty_state = True
                 if category == "lsp" and norm["tool_error"]:
                     state["lsp_errors"] = int(state.get("lsp_errors", 0)) + 1
                     dirty_state = True

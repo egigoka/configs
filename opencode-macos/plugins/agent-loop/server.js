@@ -63,14 +63,31 @@ function runAgentHook(eventName, payload) {
   }
 }
 
-function resultHasTaskNotFound(result) {
-  if (!result) return false;
-  if (typeof result.content === 'string') return result.content.includes('task_not_found');
+function extractResultText(result) {
+  if (!result) return '';
+  if (typeof result.content === 'string') return result.content;
   if (Array.isArray(result.content)) {
-    return result.content.some((p) => p && typeof p.text === 'string' && p.text.includes('task_not_found'));
+    return result.content.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('\n');
   }
-  if (typeof result.output === 'string') return result.output.includes('task_not_found');
-  return false;
+  if (typeof result.output === 'string') return result.output;
+  return '';
+}
+
+function resultTaskNotFound(result) {
+  const text = extractResultText(result);
+  if (!text.includes('task_not_found')) return '';
+  try {
+    const parsed = JSON.parse(text.trim());
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((x) => x && typeof x === 'object' && 'status' in x)) {
+      const allDead = parsed.every(
+        (x) => x.status === 'rejected' && JSON.stringify(x.reason || '').includes('task_not_found'),
+      );
+      return allDead ? 'all' : 'partial';
+    }
+  } catch {
+    // Non-JSON output containing task_not_found is treated as a single-call failure.
+  }
+  return 'all';
 }
 
 function appendContextToResult(result, text) {
@@ -127,7 +144,7 @@ export default {
         input: event.input,
         status: event.status,
         error: event.status === 'error' ? String(event.error || '') : '',
-        taskNotFound: resultHasTaskNotFound(event.result),
+        taskNotFound: resultTaskNotFound(event.result),
       });
       const notes = [];
       const fromBefore = pendingByCall.get(event.id);
