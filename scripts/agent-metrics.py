@@ -104,6 +104,9 @@ def summarize_events(rows: list[dict]) -> dict:
                 "post_edit_ms": [],
                 "secret_denies": 0,
                 "wait_denies": 0,
+                "pushes": 0,
+                "push_warnings": 0,
+                "push_removed_asserts": 0,
                 "hints": {},
             },
         )
@@ -111,6 +114,11 @@ def summarize_events(rows: list[dict]) -> dict:
             bucket["sessions"].add(r["session"])
         ev = r.get("event")
         cat = r.get("cat")
+        if ev == "GitPrePush":
+            bucket["pushes"] += 1
+            bucket["push_warnings"] += int(r.get("warnings") or 0)
+            bucket["push_removed_asserts"] += int(r.get("removed_asserts") or 0)
+            continue
         if ev in ("SessionStart", "PreToolUse"):
             for hint in r.get("hints") or ():
                 if isinstance(hint, str) and hint:
@@ -159,6 +167,9 @@ def summarize_events(rows: list[dict]) -> dict:
             "post_edit_avg_ms": avg_ms,
             "secret_denies": b["secret_denies"],
             "wait_denies": b["wait_denies"],
+            "pushes": b["pushes"],
+            "push_warnings": b["push_warnings"],
+            "push_removed_asserts": b["push_removed_asserts"],
             "hints": dict(sorted(b["hints"].items())),
             "delegations": b["delegate"],
         }
@@ -566,6 +577,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         print("| Harness | Sessions | Calls | Grep (sym) | LSP/Graph (err) | LSP % | Nudges | Post-Edit Runs | Inline Catches | Avg ms |")
         print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
         for h, s in event_summary.items():
+            if h == "git" and s["tool_calls"] == 0 and s["pushes"] > 0:
+                continue
             share = f"{s['lsp_share_pct']}%" if s["grep"] + s["lsp"] else "n/a"
             if s["symbol_lsp_share_pct"] is not None:
                 share = f"{s['symbol_lsp_share_pct']}% sym"
@@ -578,6 +591,11 @@ def cmd_report(args: argparse.Namespace) -> int:
                 f"{s['post_edit_fails']} | {latency} |"
             )
         for h, s in event_summary.items():
+            if s["pushes"]:
+                print(
+                    f"- {h} pre-push: {s['pushes']} pushes "
+                    f"({s['push_warnings']} warnings, {s['push_removed_asserts']} removed test asserts)"
+                )
             if s["nudges"] and not s["lsp"]:
                 print(f"- {h}: {s['nudges']} LSP tips, 0 LSP calls. Delete the tip if this repeats next week.")
             if s.get("hints"):
