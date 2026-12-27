@@ -116,15 +116,16 @@ EXECUTE_PR_CREATE_RE = re.compile(
     r"""|(?<!function\s)\bpull_request_create\s*\("""
 )
 EXECUTE_PR_CREATE_ALIAS_RE = re.compile(r"""\bpull_request_create\s*:\s*([A-Za-z_$]\w*)""")
-EXECUTE_PR_CALL_RE = re.compile(
-    r"""(?:(?:\.\s*|\[\s*["']|(?<!function\s)\b)("""
+EXECUTE_PR_CALL_HEAD_RE = re.compile(
+    r"""(?:\.\s*|\[\s*["']|(?<!function\s)\b)("""
     + "|".join(sorted(MULTI_REPO_PR_NON_CREATE))
-    + r""")(?:["']\s*\])?\s*\(\s*(?:\{([\s\S]*?)\})?\s*\))"""
+    + r""")(?:["']\s*\])?\s*\("""
 )
 EXECUTE_PR_CONTEXT_KEY_RE = re.compile(r"""(?:\.\.\.|["']?\b(?:url|urls|repository|host)\b["']?\s*(?::|,|\}|$))""")
-EXECUTE_BG_WAIT_RE = re.compile(r"""\bt3_background_wait\s*\(\s*\{([\s\S]*?)\}""")
+EXECUTE_BG_WAIT_HEAD_RE = re.compile(r"""\bt3_background_wait\s*\(""")
 EXECUTE_TASK_IDS_RE = re.compile(r"""taskIds["']?\s*:\s*\[([^\]]*)\]""")
 TASK_ID_LITERAL_RE = re.compile(r"""["']([A-Za-z0-9_-]{6,})["']""")
+EXECUTE_OTHER_TASK_OP_RE = re.compile(r"""\b(?:task_cancel|task_status)\s*\(""")
 
 # (lang_key, repo_markers, extensions, server_bin, claude_plugin)
 LSP_LANGUAGES = (
@@ -357,11 +358,72 @@ def extract_mcp_call(tool_name: str, tool_args: dict) -> tuple[str, dict]:
     return low, tool_args
 
 
-def execute_calls_pr_create(code: str) -> bool:
-    if EXECUTE_PR_CREATE_RE.search(code):
+def strip_js_strings_and_comments(code: str, keep_exact: frozenset[str] = frozenset()) -> str:
+    """Replace JS comments and string/template bodies with spaces, preserving exact keep_exact literals."""
+    out: list[str] = []
+    i, n = 0, len(code)
+    while i < n:
+        ch = code[i]
+        if ch == "/" and i + 1 < n and code[i + 1] == "/":
+            out.append("  ")
+            i += 2
+            while i < n and code[i] != "\n":
+                out.append(" ")
+                i += 1
+        elif ch == "/" and i + 1 < n and code[i + 1] == "*":
+            out.append("  ")
+            i += 2
+            while i < n and not (code[i] == "*" and i + 1 < n and code[i + 1] == "/"):
+                out.append("\n" if code[i] == "\n" else " ")
+                i += 1
+            if i < n:
+                out.append("  ")
+                i += 2
+        elif ch in ("'", '"', "`"):
+            quote = ch
+            start = i
+            i += 1
+            while i < n:
+                if code[i] == "\\" and i + 1 < n:
+                    i += 2
+                elif code[i] == quote:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            lit = code[start:i]
+            inner = lit[1:-1] if len(lit) >= 2 and lit[-1] == quote else ""
+            if inner in keep_exact:
+                out.append(lit)
+            else:
+                out.append("".join("\n" if c == "\n" else " " for c in lit))
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def extract_balanced(text: str, open_idx: int, open_ch: str, close_ch: str) -> tuple[str, int] | None:
+    """Return (inner_text, end_idx_exclusive) for balanced delimiters starting at open_idx."""
+    if open_idx >= len(text) or text[open_idx] != open_ch:
+        return None
+    depth = 0
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : idx], idx + 1
+    return None
+
+
+def execute_calls_pr_create(stripped_code: str) -> bool:
+    if EXECUTE_PR_CREATE_RE.search(stripped_code):
         return True
-    for m in EXECUTE_PR_CREATE_ALIAS_RE.finditer(code):
-        if re.search(rf"\b{re.escape(m.group(1))}\s*\(", code):
+    for m in EXECUTE_PR_CREATE_ALIAS_RE.finditer(stripped_code):
+        if re.search(rf"\b{re.escape(m.group(1))}\s*\(", stripped_code):
             return True
     return False
 
@@ -384,10 +446,24 @@ def check_multi_repo_mcp_guard(tool_name: str, tool_args: dict, cwd: str) -> tup
     )
     if (tool_name or "").lower() == "execute":
         code = str(tool_args.get("code") or "")
-        if execute_calls_pr_create(code):
+        stripped = strip_js_strings_and_comments(code, frozenset(MULTI_REPO_PR_TOOLS))
+        if execute_calls_pr_create(stripped):
             return "multi_repo_pr_create", pr_create_msg
-        for m in EXECUTE_PR_CALL_RE.finditer(code):
-            fn_name, obj_body = m.group(1), m.group(2) or ""
+        for m in EXECUTE_PR_CALL_HEAD_RE.finditer(stripped):
+            fn_name = m.group(1)
+            paren_span = extract_balanced(stripped, m.end() - 1, "(", ")")
+            if paren_span is None:
+                continue
+            arg_text = paren_span[0].strip()
+            if not arg_text:
+                obj_body = ""
+            elif arg_text.startswith("{"):
+                obj_span = extract_balanced(arg_text, 0, "{", "}")
+                if obj_span is None or arg_text[obj_span[1]:].strip():
+                    continue
+                obj_body = obj_span[0]
+            else:
+                continue
             if not EXECUTE_PR_CONTEXT_KEY_RE.search(obj_body):
                 return (
                     "multi_repo_pr_args",
@@ -413,22 +489,46 @@ def extract_bg_wait_calls(tool_name: str, tool_args: dict) -> list[list[str]]:
     calls: list[list[str]] = []
     if (tool_name or "").lower() == "execute":
         code = str(tool_args.get("code") or "")
-        for match in EXECUTE_BG_WAIT_RE.finditer(code):
-            body = match.group(1)
+        stripped = strip_js_strings_and_comments(code)
+        for match in EXECUTE_BG_WAIT_HEAD_RE.finditer(stripped):
+            paren_span = extract_balanced(stripped, match.end() - 1, "(", ")")
+            if paren_span is None:
+                continue
+            raw_arg = code[match.end() : paren_span[1] - 1].strip()
+            if not raw_arg.startswith("{"):
+                calls.append([])
+                continue
+            stripped_arg = paren_span[0].strip()
+            obj_span = extract_balanced(stripped_arg, 0, "{", "}")
+            if obj_span is None:
+                calls.append([])
+                continue
+            raw_obj_start = code.find("{", match.end())
+            raw_obj = code[raw_obj_start + 1 : raw_obj_start + obj_span[1] - 1]
             ids: list[str] = []
-            inline = list(EXECUTE_TASK_IDS_RE.finditer(body))
+            inline = list(EXECUTE_TASK_IDS_RE.finditer(raw_obj))
             if inline:
                 for ids_match in inline:
                     ids.extend(TASK_ID_LITERAL_RE.findall(ids_match.group(1)))
             else:
                 var_name = ""
-                if var_match := re.search(r"""taskIds["']?\s*:\s*([A-Za-z_$]\w*)""", body):
+                if var_match := re.search(r"""taskIds["']?\s*:\s*([A-Za-z_$]\w*)""", stripped_arg):
                     var_name = var_match.group(1)
-                elif re.search(r"""\btaskIds\b(?!\s*:)""", body):
+                elif re.search(r"""\btaskIds\b(?!\s*:)""", stripped_arg):
                     var_name = "taskIds"
                 if var_name:
-                    if assign := re.search(rf"\b{re.escape(var_name)}\s*=\s*\[([^\]]*)\]", code):
-                        ids.extend(TASK_ID_LITERAL_RE.findall(assign.group(1)))
+                    prefix_stripped = stripped[:match.start()]
+                    # Resolve only unambiguous single-assignment literal arrays before the call.
+                    assigns = list(re.finditer(rf"\b{re.escape(var_name)}\s*=(?!=)", prefix_stripped))
+                    mutated = bool(re.search(rf"\b{re.escape(var_name)}\s*\.\s*(?:push|pop|shift|unshift|splice)\s*\(", prefix_stripped))
+                    if len(assigns) == 1 and not mutated:
+                        after_eq = code[assigns[0].end():match.start()].lstrip()
+                        if after_eq.startswith("["):
+                            arr_span = extract_balanced(
+                                strip_js_strings_and_comments(after_eq), 0, "[", "]"
+                            )
+                            if arr_span is not None:
+                                ids.extend(TASK_ID_LITERAL_RE.findall(after_eq[1 : arr_span[1] - 1]))
             calls.append(list(dict.fromkeys(ids)))
     else:
         mcp_name, mcp_args = extract_mcp_call(tool_name, tool_args)
@@ -1506,9 +1606,13 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
             elif event in ("PostToolUse", "PostToolUseFailure"):
                 if norm["task_not_found"]:
                     wait_calls = extract_bg_wait_calls(norm["tool_name"], norm["tool_args"])
-                    # Avoid poisoning live IDs when multiple waits ran in Promise.allSettled with partial failure.
-                    if norm["task_not_found"] == "all" or len(wait_calls) == 1:
-                        new_dead = list(dict.fromkeys(tid for call_ids in wait_calls for tid in call_ids))
+                    other_task_op = (
+                        norm["tool_name"].lower() == "execute"
+                        and bool(EXECUTE_OTHER_TASK_OP_RE.search(strip_js_strings_and_comments(str(norm["tool_args"].get("code") or ""))))
+                    )
+                    # Record dead IDs only when a single unambiguous wait call is present.
+                    if len(wait_calls) == 1 and not other_task_op:
+                        new_dead = wait_calls[0]
                         if new_dead:
                             dead_ids = list(state.get("dead_task_ids") or [])
                             merged = list(dict.fromkeys([*dead_ids, *new_dead]))[-64:]

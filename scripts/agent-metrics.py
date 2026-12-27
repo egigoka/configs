@@ -116,8 +116,7 @@ def summarize_events(rows: list[dict]) -> dict:
         cat = r.get("cat")
         if ev == "GitPrePush":
             bucket["pushes"] += 1
-            if r.get("warnings"):
-                bucket["push_warnings"] += 1
+            bucket["push_warnings"] += int(r.get("warnings") or 0)
             bucket["push_removed_asserts"] += int(r.get("removed_asserts") or 0)
             continue
         if ev in ("SessionStart", "PreToolUse"):

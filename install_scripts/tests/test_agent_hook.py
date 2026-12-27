@@ -853,6 +853,9 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
             "return typeof t.pull_request_create;",
             'return await t.pull_request_read({url: "https://github.com/o/alpha/pull/7"});',
             "return await t.pull_request_read({...opts, number: 7});",
+            'const n = ({value}) => value; return await t.pull_request_read({number: n({value: 7}), url: "https://github.com/o/alpha/pull/7"});',
+            'return await tools.shell({command: "rg -F \'pull_request_create(\' ."});',
+            "// t.pull_request_create({title: 'commented out'})",
         ):
             with self.subTest(oc_allow=code):
                 oc_allow = self.hook_inproc(
@@ -925,20 +928,40 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertEqual(oc_retry["decision"], "deny")
         self.assertIn("cm_ocdead7777", oc_retry["reason"])
 
-        # Mixed Promise.allSettled with multiple t3_background_wait calls and partial failure must NOT poison live IDs.
+        # Mixed or branched multi-wait execute must NOT poison live/unexecuted IDs even when taskNotFound='all'.
         mixed_code = (
             'return await Promise.allSettled(['
             'T.t3_background_wait({taskIds:["cm_dead000001"]}), '
             'T.t3_background_wait({taskIds:["cm_live123456"]})]);'
         )
         mixed_base = {"sessionID": "sw-mix", "cwd": str(self.repo), "tool": "execute", "input": {"code": mixed_code}}
-        self.hook_inproc(mod, "opencode", "PostToolUse", dict(mixed_base, status="completed", taskNotFound="partial"))
+        self.hook_inproc(mod, "opencode", "PostToolUse", dict(mixed_base, status="completed", taskNotFound="all"))
         live_retry = self.hook_inproc(
             mod, "opencode", "PreToolUse",
             {"sessionID": "sw-mix", "cwd": str(self.repo), "tool": "execute",
              "input": {"code": 'return await T.t3_background_wait({taskIds:["cm_live123456"]})'}},
         )
         self.assertEqual(live_retry["decision"], "allow")
+
+        # Reassigned taskIds variable must NOT resolve to the earlier live assignment.
+        reassigned = (
+            'let taskIds = ["cm_live777777"];\n'
+            'taskIds = ["cm_dead888888"];\n'
+            'return await T.t3_background_wait({taskIds});'
+        )
+        self.hook_inproc(
+            mod, "opencode", "PostToolUse",
+            {"sessionID": "sw-re", "cwd": str(self.repo), "tool": "execute",
+             "input": {"code": reassigned}, "status": "completed", "taskNotFound": "all"},
+        )
+        self.assertEqual(
+            self.hook_inproc(
+                mod, "opencode", "PreToolUse",
+                {"sessionID": "sw-re", "cwd": str(self.repo), "tool": "execute",
+                 "input": {"code": 'return await T.t3_background_wait({taskIds:["cm_live777777"]})'}},
+            )["decision"],
+            "allow",
+        )
 
     def test_post_edit_skips_markdown_and_reports_git_pre_push_summary(self):
         agent_dir = self.repo / ".agent"
@@ -956,10 +979,10 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         report_data = json.loads(self.metrics("report", "--repo", str(self.repo), "--json"))
         self.assertEqual(report_data["events"]["claude"]["post_edit_runs"], 0)
 
-        # GitPrePush events summarize cleanly instead of printing an empty `| git | 1 | 0 |` row.
+        # GitPrePush events summarize cleanly (summing multi-warning pushes) instead of printing `| git | 1 | 0 |`.
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with (self.metrics_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
-            for w, ra in ((0, 0), (1, 2)):
+            for w, ra in ((0, 0), (2, 2)):
                 fh.write(json.dumps({
                     "ts": now, "harness": "git", "session": "git-pre-push", "repo": self.repo.name,
                     "event": "GitPrePush", "tool": "git-push", "cat": "git",
@@ -967,7 +990,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
                 }) + "\n")
         text = self.metrics("report", "--repo", str(self.repo))
         self.assertNotIn("| git |", text)
-        self.assertIn("git pre-push: 2 pushes (1 warnings, 2 removed test asserts)", text)
+        self.assertIn("git pre-push: 2 pushes (2 warnings, 2 removed test asserts)", text)
 
 
 if __name__ == "__main__":
