@@ -949,6 +949,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
             ("reassigned", 'let taskIds = ["cm_live777777"];\ntaskIds = ["cm_dead888888"];\nreturn await T.t3_background_wait({taskIds});'),
             ("indexed", 'const taskIds = ["cm_live777777"];\ntaskIds[0] = "cm_dead888888";\nreturn await T.t3_background_wait({taskIds});'),
             ("shadowed", 'const taskIds = ["cm_live777777"];\nasync function wait(taskIds) { return await T.t3_background_wait({taskIds}); }\nreturn await wait(["cm_dead888888"]);'),
+            ("inline_assign", 'let taskIds = ["cm_live777777"];\nreturn await T.t3_background_wait({taskIds: taskIds = ["cm_dead888888"]});'),
         ):
             with self.subTest(ambiguous=label):
                 sid = f"sw-{label}"

@@ -561,9 +561,9 @@ def extract_bg_wait_calls(tool_name: str, tool_args: dict) -> list[list[str]]:
                     ids.extend(TASK_ID_LITERAL_RE.findall(ids_match.group(1)))
             else:
                 var_name = ""
-                if var_match := re.search(r"""taskIds["']?\s*:\s*([A-Za-z_$]\w*)""", stripped_arg):
+                if var_match := re.search(r"""taskIds["']?\s*:\s*([A-Za-z_$]\w*)(?=\s*(?:,|\}|$))""", stripped_arg):
                     var_name = var_match.group(1)
-                elif re.search(r"""\btaskIds\b(?!\s*:)""", stripped_arg):
+                elif re.search(r"""(?<!\.)\btaskIds(?=\s*(?:,|\}|$))""", stripped_arg):
                     var_name = "taskIds"
                 if var_name:
                     prefix_stripped = stripped[:match.start()]
