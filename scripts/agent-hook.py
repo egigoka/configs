@@ -565,13 +565,15 @@ def extract_bg_wait_calls(tool_name: str, tool_args: dict) -> list[list[str]]:
                     var_name = var_match.group(1)
                 elif re.search(r"""(?<!\.)\btaskIds(?=\s*(?:,|\}|$))""", stripped_arg):
                     var_name = "taskIds"
-                if var_name:
+                if var_name and "..." not in stripped_arg:
                     prefix_stripped = stripped[:match.start()]
-                    # Resolve only a single top-level declaration of var_name with no other mentions (no mutation/shadowing).
+                    # Resolve only a single top-level declaration with no other mentions in prefix or call args.
                     mentions = list(re.finditer(rf"\b{re.escape(var_name)}\b", prefix_stripped))
+                    arg_mentions = list(re.finditer(rf"\b{re.escape(var_name)}\b", stripped_arg))
+                    expected_arg_mentions = 2 if (var_name == "taskIds" and re.search(r"\btaskIds\s*:\s*taskIds\b", stripped_arg)) else 1
                     assigns = list(re.finditer(rf"\b{re.escape(var_name)}\s*=(?!=)", prefix_stripped))
                     call_top_level = prefix_stripped.count("{") == prefix_stripped.count("}")
-                    if len(mentions) == 1 and len(assigns) == 1 and call_top_level:
+                    if len(mentions) == 1 and len(arg_mentions) == expected_arg_mentions and len(assigns) == 1 and call_top_level:
                         before_decl = prefix_stripped[:assigns[0].start()]
                         if before_decl.count("{") == before_decl.count("}"):
                             after_eq = code[assigns[0].end():match.start()].lstrip()
