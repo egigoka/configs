@@ -567,23 +567,25 @@ def extract_bg_wait_calls(tool_name: str, tool_args: dict) -> list[list[str]]:
                     var_name = "taskIds"
                 if var_name:
                     prefix_stripped = stripped[:match.start()]
-                    # Resolve only unambiguous single-assignment literal arrays before the call.
+                    # Resolve only a single top-level declaration of var_name with no other mentions (no mutation/shadowing).
+                    mentions = list(re.finditer(rf"\b{re.escape(var_name)}\b", prefix_stripped))
                     assigns = list(re.finditer(rf"\b{re.escape(var_name)}\s*=(?!=)", prefix_stripped))
-                    mutated = bool(
-                        re.search(
-                            rf"\b{re.escape(var_name)}\s*(?:\[[^\]]*\]\s*=(?!=)|\.\s*(?:push|pop|shift|unshift|splice|fill|copyWithin|reverse|sort)\s*\()"
-                            rf"|\bObject\.assign\s*\(\s*{re.escape(var_name)}\b",
-                            prefix_stripped,
-                        )
-                    )
-                    if len(assigns) == 1 and not mutated:
-                        after_eq = code[assigns[0].end():match.start()].lstrip()
-                        if after_eq.startswith("["):
-                            arr_span = extract_balanced(
-                                strip_js_strings_and_comments(after_eq), 0, "[", "]"
-                            )
-                            if arr_span is not None:
-                                ids.extend(TASK_ID_LITERAL_RE.findall(after_eq[1 : arr_span[1] - 1]))
+                    call_top_level = prefix_stripped.count("{") == prefix_stripped.count("}")
+                    if len(mentions) == 1 and len(assigns) == 1 and call_top_level:
+                        before_decl = prefix_stripped[:assigns[0].start()]
+                        if before_decl.count("{") == before_decl.count("}"):
+                            after_eq = code[assigns[0].end():match.start()].lstrip()
+                            if after_eq.startswith("["):
+                                arr_span = extract_balanced(
+                                    strip_js_strings_and_comments(after_eq), 0, "[", "]"
+                                )
+                                if arr_span is not None:
+                                    arr_inner = after_eq[1 : arr_span[1] - 1]
+                                    if re.fullmatch(
+                                        r"""\s*["'][A-Za-z0-9_-]{6,}["'](?:\s*,\s*["'][A-Za-z0-9_-]{6,}["'])*\s*,?\s*""",
+                                        arr_inner,
+                                    ):
+                                        ids.extend(TASK_ID_LITERAL_RE.findall(arr_inner))
             calls.append(list(dict.fromkeys(ids)))
     else:
         mcp_name, mcp_args = extract_mcp_call(tool_name, tool_args)

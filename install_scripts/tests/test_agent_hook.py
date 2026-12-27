@@ -944,10 +944,11 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         )
         self.assertEqual(live_retry["decision"], "allow")
 
-        # Reassigned or index-mutated taskIds variable must NOT resolve to the earlier live assignment.
+        # Reassigned, index-mutated, or shadowed taskIds variable must NOT resolve to the earlier live assignment.
         for label, code in (
             ("reassigned", 'let taskIds = ["cm_live777777"];\ntaskIds = ["cm_dead888888"];\nreturn await T.t3_background_wait({taskIds});'),
             ("indexed", 'const taskIds = ["cm_live777777"];\ntaskIds[0] = "cm_dead888888";\nreturn await T.t3_background_wait({taskIds});'),
+            ("shadowed", 'const taskIds = ["cm_live777777"];\nasync function wait(taskIds) { return await T.t3_background_wait({taskIds}); }\nreturn await wait(["cm_dead888888"]);'),
         ):
             with self.subTest(ambiguous=label):
                 sid = f"sw-{label}"
