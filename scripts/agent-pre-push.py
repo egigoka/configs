@@ -2,7 +2,7 @@
 """Harness-agnostic git pre-push guard and telemetry logger.
 
 Checks:
-  - Diff size against AGENT_MAX_PUSH_LOC (default 600, warn-only unless AGENT_STRICT_PUSH=1)
+  - Diff size against AGENT_MAX_PUSH_LOC (default 500, warn-only unless AGENT_STRICT_PUSH=1)
   - Deleted/weakened test assertions (warns so regression tests aren't silently gutted)
   - Appends a push telemetry event to ~/.local/state/agent-metrics/events.jsonl
 """
@@ -20,7 +20,7 @@ METRICS_CLI = SCRIPT_DIR / "agent-metrics.py"
 
 def main() -> int:
     repo = Path.cwd()
-    max_loc = int(os.environ.get("AGENT_MAX_PUSH_LOC", "600"))
+    max_loc = int(os.environ.get("AGENT_MAX_PUSH_LOC", "500"))
     strict = os.environ.get("AGENT_STRICT_PUSH", "0") == "1"
 
     base = "origin/HEAD"

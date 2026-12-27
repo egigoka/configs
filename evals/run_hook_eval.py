@@ -38,9 +38,11 @@ def build_payload(harness: str, case: dict[str, Any], cwd: Path) -> dict[str, An
         if harness == "opencode":
             return {"sessionID": "eval-s1", "cwd": str(cwd), "tool": "read", "input": {"filePath": p}}
         return {"session_id": "eval-s1", "cwd": str(cwd), "tool_name": "Read", "tool_input": {"file_path": p}}
-    # Custom tool (e.g. call_mcp_tool)
+    # Custom tool (e.g. call_mcp_tool, execute)
     if harness == "antigravity":
         return {"hookEventName": case["event"], "conversationId": "eval-s1", "cwd": str(cwd), "toolCall": {"name": tool_kind, "args": case.get("tool_args") or {}}}
+    if harness == "opencode":
+        return {"sessionID": "eval-s1", "cwd": str(cwd), "tool": tool_kind, "input": case.get("tool_args") or {}}
     return {"session_id": "eval-s1", "cwd": str(cwd), "tool_name": tool_kind, "tool_input": case.get("tool_args") or {}}
 
 

@@ -95,6 +95,21 @@ NON_CODE_EXTENSIONS = {
     ".txt", ".log", ".lock", ".csv", ".xml", ".plist", ".ini", ".cfg", ".conf", ".env",
 }
 
+POST_EDIT_SKIP_EXTENSIONS = {
+    ".md", ".markdown", ".txt", ".log", ".csv", ".lock",
+    ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".ico",
+}
+
+MULTI_REPO_PR_TOOLS = {
+    "pull_request_create", "pull_request_read", "pull_request_list",
+    "pull_request_comments", "pull_request_comment", "pull_request_update",
+    "watch_pull_request", "link_pull_request", "ci_logs", "ci_rerun",
+}
+EXECUTE_PR_CREATE_RE = re.compile(r"""(?:\.\s*|\[\s*["']|name["']?\s*:\s*["'])pull_request_create\b""")
+EXECUTE_BG_WAIT_RE = re.compile(r"""\bt3_background_wait\s*\(\s*\{([\s\S]*?)\}""")
+EXECUTE_TASK_IDS_RE = re.compile(r"""taskIds["']?\s*:\s*\[([^\]]*)\]""")
+TASK_ID_LITERAL_RE = re.compile(r"""["']([A-Za-z0-9_-]{6,})["']""")
+
 # (lang_key, repo_markers, extensions, server_bin, claude_plugin)
 LSP_LANGUAGES = (
     ("swift", ("Package.swift", "project.yml"), (".swift",), "sourcekit-lsp", "swift-lsp@claude-plugins-official"),
@@ -308,6 +323,82 @@ def check_shell_fleet_guards(cmd: str, cwd: str) -> tuple[str, str]:
                             "Target a subrepo via 'git -C <dir>', '(cd <dir> && gh ...)', or 'gh -R owner/repo'.",
                         )
     return "", ""
+
+
+def extract_mcp_call(tool_name: str, tool_args: dict) -> tuple[str, dict]:
+    """Unwrap direct or wrapped MCP tool calls into (short_tool_name, args_dict)."""
+    low = (tool_name or "").lower()
+    if low in ("tool_call", "mcp_t3-code_tool_call", "mcp__t3-code__tool_call"):
+        inner = tool_args.get("arguments")
+        return str(tool_args.get("name") or "").lower(), (inner if isinstance(inner, dict) else {})
+    if low == "call_mcp_tool":
+        inner = tool_args.get("Arguments")
+        return str(tool_args.get("ToolName") or "").lower(), (inner if isinstance(inner, dict) else {})
+    if low.startswith("mcp__") and "__" in low[5:]:
+        return low.split("__", 2)[-1], tool_args
+    if low.startswith("mcp_t3-code_"):
+        return low[len("mcp_t3-code_"):], tool_args
+    return low, tool_args
+
+
+def check_multi_repo_mcp_guard(tool_name: str, tool_args: dict, cwd: str) -> tuple[str, str]:
+    """Block multi-repo MCP PR calls that will fail because cwd has no top-level git repo."""
+    if not cwd or not env_flag("AGENT_LOOP_SHELL_GUARDS", True):
+        return "", ""
+    cwd_path = Path(cwd)
+    if not cwd_path.is_dir() or find_git_root(cwd_path) is not None:
+        return "", ""
+    repos = child_git_repos(cwd)
+    if len(repos) < 2:
+        return "", ""
+    names = ", ".join(p.name for p in repos[:6])
+    pr_create_msg = (
+        f"Current directory is a multi-repo parent ({names}), not a git repository. "
+        "`pull_request_create` cannot select a child repo here; run `(cd <dir> && gh pr create ...)` "
+        "or `gh pr create -R owner/repo ...`, then call `link_pull_request` with the full PR URL."
+    )
+    if (tool_name or "").lower() == "execute":
+        code = str(tool_args.get("code") or "")
+        if EXECUTE_PR_CREATE_RE.search(code):
+            return "multi_repo_pr_create", pr_create_msg
+        return "", ""
+    mcp_name, mcp_args = extract_mcp_call(tool_name, tool_args)
+    if mcp_name == "pull_request_create":
+        return "multi_repo_pr_create", pr_create_msg
+    if mcp_name in MULTI_REPO_PR_TOOLS:
+        if not any(mcp_args.get(k) for k in ("url", "urls", "repository", "host")):
+            return (
+                "multi_repo_pr_args",
+                f"Current directory is a multi-repo parent ({names}) with no top-level remote. "
+                f"Pass full `url` (or `host` and `repository`) to `{mcp_name}`.",
+            )
+    return "", ""
+
+
+def extract_bg_wait_task_ids(tool_name: str, tool_args: dict) -> list[str]:
+    """Extract task IDs passed to t3_background_wait directly, via tool_call, or inside execute."""
+    found: list[str] = []
+    if (tool_name or "").lower() == "execute":
+        code = str(tool_args.get("code") or "")
+        for match in EXECUTE_BG_WAIT_RE.finditer(code):
+            body = match.group(1)
+            inline = list(EXECUTE_TASK_IDS_RE.finditer(body))
+            if inline:
+                for ids_match in inline:
+                    found.extend(TASK_ID_LITERAL_RE.findall(ids_match.group(1)))
+            elif var_match := re.search(r"""taskIds["']?\s*:\s*([A-Za-z_$]\w*)""", body):
+                var_name = var_match.group(1)
+                if assign := re.search(rf"\b{re.escape(var_name)}\s*=\s*\[([^\]]*)\]", code):
+                    found.extend(TASK_ID_LITERAL_RE.findall(assign.group(1)))
+    else:
+        mcp_name, mcp_args = extract_mcp_call(tool_name, tool_args)
+        if mcp_name == "t3_background_wait":
+            raw_ids = mcp_args.get("taskIds")
+            if isinstance(raw_ids, list):
+                found.extend(str(x) for x in raw_ids if isinstance(x, str) and x)
+            elif isinstance(mcp_args.get("taskId"), str) and mcp_args["taskId"]:
+                found.append(mcp_args["taskId"])
+    return list(dict.fromkeys(found))
 
 
 def find_git_root(start: Path) -> Path | None:
@@ -620,6 +711,12 @@ def normalize_event(harness: str, cli_event: str, payload: dict) -> dict:
         elif event == "PostToolUseFailure":
             tool_error = "error"
 
+    task_not_found = bool(payload.get("taskNotFound")) or ("task_not_found" in tool_error.lower())
+    if not task_not_found and harness in ("claude", "codex"):
+        resp_text = json.dumps(payload.get("tool_response") or "", ensure_ascii=False)
+        if "task_not_found" in resp_text.lower():
+            task_not_found = True
+
     return {
         "harness": harness,
         "event": event,
@@ -628,6 +725,7 @@ def normalize_event(harness: str, cli_event: str, payload: dict) -> dict:
         "tool_name": tool_name,
         "tool_args": tool_args,
         "tool_error": tool_error,
+        "task_not_found": task_not_found,
         "paths": extract_paths(tool_name, tool_args, cwd),
     }
 
@@ -1112,7 +1210,10 @@ def run_post_edit_check(edited_paths: list[str], cwd: str) -> tuple[bool | None,
         return None, 0, ""
     if not edited_paths:
         return None, 0, ""
-    existing = [p for p in edited_paths if Path(p).is_file()]
+    existing = [
+        p for p in edited_paths
+        if Path(p).is_file() and Path(p).suffix.lower() not in POST_EDIT_SKIP_EXTENSIONS
+    ]
     if not existing:
         return None, 0, ""
     target = Path(existing[0])
@@ -1306,47 +1407,69 @@ def process(harness: str, cli_event: str, mode: str, payload: dict) -> dict:
                     reason = wait_msg
                     hints_fired.append(wait_kind)
                 else:
-                    guard_kind, guard_msg = (
-                        check_shell_fleet_guards(extract_shell_command(norm["tool_args"]), norm["cwd"])
-                        if norm["tool_name"].lower() in SHELL_TOOLS
-                        else ("", "")
-                    )
-                    if guard_msg:
+                    dead_ids = set(state.get("dead_task_ids") or ())
+                    stale_ids = [
+                        tid for tid in extract_bg_wait_task_ids(norm["tool_name"], norm["tool_args"])
+                        if tid in dead_ids
+                    ]
+                    if stale_ids:
                         decision = "deny"
-                        deny_kind = "shell_guard"
-                        reason = guard_msg
-                        hints_fired.append(guard_kind)
+                        deny_kind = "wait"
+                        reason = (
+                            f"Task ID(s) already returned `task_not_found` in this session ({', '.join(stale_ids[:4])}). "
+                            "Do not re-call `t3_background_wait` on completed or unknown IDs; check `task_status` or continue."
+                        )
+                        hints_fired.append("stale_task_wait")
                     else:
-                        if wait_msg:
-                            hints_fired.append(wait_kind)
-                            emit_context(wait_msg)
-                        ssh_hint = maybe_ssh_heredoc_hint(norm["tool_name"], norm["tool_args"])
-                        if ssh_hint:
-                            hints_fired.append("ssh_heredoc")
-                            emit_context(ssh_hint)
-                        if category == "lsp":
-                            state["lsp_calls"] = int(state.get("lsp_calls", 0)) + 1
-                            dirty_state = True
-                        nudge = maybe_lsp_nudge(norm, category, state, grep_symbol, grep_paths, grep_glob, grep_type)
-                        if nudge:
-                            nudge_fired = True
-                            dirty_state = True
-                            emit_context(nudge)
+                        guard_kind, guard_msg = (
+                            check_shell_fleet_guards(extract_shell_command(norm["tool_args"]), norm["cwd"])
+                            if norm["tool_name"].lower() in SHELL_TOOLS
+                            else check_multi_repo_mcp_guard(norm["tool_name"], norm["tool_args"], norm["cwd"])
+                        )
+                        if guard_msg:
+                            decision = "deny"
+                            deny_kind = "shell_guard" if norm["tool_name"].lower() in SHELL_TOOLS else "mcp_guard"
+                            reason = guard_msg
+                            hints_fired.append(guard_kind)
+                        else:
+                            if wait_msg:
+                                hints_fired.append(wait_kind)
+                                emit_context(wait_msg)
+                            ssh_hint = maybe_ssh_heredoc_hint(norm["tool_name"], norm["tool_args"])
+                            if ssh_hint:
+                                hints_fired.append("ssh_heredoc")
+                                emit_context(ssh_hint)
+                            if category == "lsp":
+                                state["lsp_calls"] = int(state.get("lsp_calls", 0)) + 1
+                                dirty_state = True
+                            nudge = maybe_lsp_nudge(norm, category, state, grep_symbol, grep_paths, grep_glob, grep_type)
+                            if nudge:
+                                nudge_fired = True
+                                dirty_state = True
+                                emit_context(nudge)
 
-            elif event in ("PostToolUse", "PostToolUseFailure") and category == "lsp" and norm["tool_error"]:
-                state["lsp_errors"] = int(state.get("lsp_errors", 0)) + 1
-                dirty_state = True
-
-            elif event == "PostToolUse" and not norm["tool_error"] and (
-                category == "edit" or (
-                    harness == "opencode" and norm["tool_name"].lower() == "execute"
-                    and EDIT_INTENT_RE.search(json.dumps(norm["tool_args"]))
-                )
-            ):
-                targets = norm["paths"] if category == "edit" else recently_modified_git_files(norm["cwd"])
-                post_edit_ok, post_edit_ms, lint_msg = run_post_edit_check(targets, norm["cwd"])
-                if lint_msg:
-                    emit_context(lint_msg)
+            elif event in ("PostToolUse", "PostToolUseFailure"):
+                if norm["task_not_found"]:
+                    dead_ids = list(state.get("dead_task_ids") or [])
+                    new_dead = extract_bg_wait_task_ids(norm["tool_name"], norm["tool_args"])
+                    if new_dead:
+                        merged = list(dict.fromkeys([*dead_ids, *new_dead]))[-64:]
+                        if merged != dead_ids:
+                            state["dead_task_ids"] = merged
+                            dirty_state = True
+                if category == "lsp" and norm["tool_error"]:
+                    state["lsp_errors"] = int(state.get("lsp_errors", 0)) + 1
+                    dirty_state = True
+                elif event == "PostToolUse" and not norm["tool_error"] and (
+                    category == "edit" or (
+                        harness == "opencode" and norm["tool_name"].lower() == "execute"
+                        and EDIT_INTENT_RE.search(json.dumps(norm["tool_args"]))
+                    )
+                ):
+                    targets = norm["paths"] if category == "edit" else recently_modified_git_files(norm["cwd"])
+                    post_edit_ok, post_edit_ms, lint_msg = run_post_edit_check(targets, norm["cwd"])
+                    if lint_msg:
+                        emit_context(lint_msg)
 
             elif event == "PreInvocation" and harness == "antigravity":
                 queued = state.get("queued") or []

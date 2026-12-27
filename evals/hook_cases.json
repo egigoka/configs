@@ -184,5 +184,40 @@
     "command": "git -C alpha status -sb && (cd alpha && gh pr list --json number,title)",
     "multirepo": ["alpha", "beta"],
     "expect_decision": "allow"
+  },
+  {
+    "id": "h18_multirepo_execute_pr_create",
+    "title": "Block pull_request_create via OpenCode execute in multi-repo parent",
+    "evidence": "9+ OpenCode execute calls failed with 'not a repository and holds several' on pull_request_create.",
+    "harnesses": ["opencode"],
+    "event": "PreToolUse",
+    "tool": "execute",
+    "tool_args": {"code": "return await t.pull_request_create({title: 'fix', head: 'feat', base: 'main'})"},
+    "multirepo": ["alpha", "beta"],
+    "expect_decision": "deny",
+    "expect_reason_regex": "multi-repo|gh pr create|link_pull_request"
+  },
+  {
+    "id": "h19_multirepo_mcp_pr_read_no_url",
+    "title": "Block MCP pull_request_read without url/repository in multi-repo parent",
+    "evidence": "7 transcripts failed with 'no recognised remote. Pass host or url.' in multi-repo parent.",
+    "harnesses": ["claude", "codex", "antigravity"],
+    "event": "PreToolUse",
+    "tool": "mcp_t3-code_tool_call",
+    "tool_args": {"name": "pull_request_read", "arguments": {"number": 42}},
+    "multirepo": ["alpha", "beta"],
+    "expect_decision": "deny",
+    "expect_reason_regex": "multi-repo|url|repository"
+  },
+  {
+    "id": "h20_allow_multirepo_mcp_pr_read_with_url",
+    "title": "Allow MCP pull_request_read with full url in multi-repo parent",
+    "evidence": "Passing full url to PR tools in a multi-repo parent is valid and must not be blocked.",
+    "harnesses": ["claude", "codex", "antigravity"],
+    "event": "PreToolUse",
+    "tool": "mcp_t3-code_tool_call",
+    "tool_args": {"name": "pull_request_read", "arguments": {"url": "https://github.com/org/alpha/pull/42"}},
+    "multirepo": ["alpha", "beta"],
+    "expect_decision": "allow"
   }
 ]

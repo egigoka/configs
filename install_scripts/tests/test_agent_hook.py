@@ -828,6 +828,112 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         text = self.metrics("report", "--repo", str(ws))
         self.assertIn("claude guards: multi_repo=1, ssh_heredoc=1, wait_loop=1, wait_sleep=1", text)
 
+    def test_multi_repo_mcp_pr_guard_blocks_parent_calls_and_allows_valid_calls(self):
+        mod = load_script(HOOK)
+        ws = self.dir / "multi-pr"
+        for name in ("alpha", "beta"):
+            (ws / name / ".git").mkdir(parents=True)
+
+        # OpenCode execute calling pull_request_create in multi-repo parent -> deny.
+        oc_deny = self.hook_inproc(
+            mod, "opencode", "PreToolUse",
+            {"sessionID": "mp-1", "cwd": str(ws), "tool": "execute",
+             "input": {"code": "var pr = await t3.pull_request_create(prArgs); return pr;"}},
+        )
+        self.assertEqual(oc_deny["decision"], "deny")
+        self.assertIn("gh pr create", oc_deny["reason"])
+
+        # Same call inside a real git repo -> allow.
+        oc_ok = self.hook_inproc(
+            mod, "opencode", "PreToolUse",
+            {"sessionID": "mp-2", "cwd": str(ws / "alpha"), "tool": "execute",
+             "input": {"code": "var pr = await t3.pull_request_create(prArgs); return pr;"}},
+        )
+        self.assertEqual(oc_ok["decision"], "allow")
+
+        # Claude direct MCP pull_request_create and tool_call without url -> deny.
+        cl_create = self.hook_inproc(
+            mod, "claude", "PreToolUse",
+            {"session_id": "mp-3", "cwd": str(ws), "tool_name": "mcp__t3-code__pull_request_create",
+             "tool_input": {"title": "fix", "head": "branch"}},
+        )
+        self.assertEqual(cl_create["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        cl_read_bad = self.hook_inproc(
+            mod, "claude", "PreToolUse",
+            {"session_id": "mp-3", "cwd": str(ws), "tool_name": "mcp__t3-code__tool_call",
+             "tool_input": {"name": "pull_request_read", "arguments": {"number": 7}}},
+        )
+        self.assertEqual(cl_read_bad["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        # Passing url or repository -> allow.
+        cl_read_ok = self.hook_inproc(
+            mod, "claude", "PreToolUse",
+            {"session_id": "mp-3", "cwd": str(ws), "tool_name": "mcp__t3-code__tool_call",
+             "tool_input": {"name": "pull_request_read", "arguments": {"url": "https://github.com/o/alpha/pull/7"}}},
+        )
+        self.assertEqual(cl_read_ok, {})
+
+    def test_stale_background_wait_guard_blocks_repeated_dead_task_ids(self):
+        mod = load_script(HOOK)
+        # First call allowed; PostToolUseFailure with task_not_found records the dead ID.
+        wait_payload = {
+            "session_id": "sw-1",
+            "cwd": str(self.repo),
+            "tool_name": "mcp__t3-code__t3_background_wait",
+            "tool_input": {"taskIds": ["cm_dead123456"]},
+        }
+        self.assertEqual(self.hook_inproc(mod, "claude", "PreToolUse", wait_payload), {})
+        self.hook_inproc(
+            mod, "claude", "PostToolUseFailure",
+            dict(wait_payload, error='{"code":"task_not_found","message":"None of these IDs is running"}'),
+        )
+        second = self.hook_inproc(mod, "claude", "PreToolUse", wait_payload)
+        self.assertEqual(second["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("cm_dead123456", second["hookSpecificOutput"]["permissionDecisionReason"])
+
+        # Fresh task ID is still allowed.
+        fresh = dict(wait_payload, tool_input={"taskIds": ["cm_alive99999"]})
+        self.assertEqual(self.hook_inproc(mod, "claude", "PreToolUse", fresh), {})
+
+        # OpenCode execute (including Promise.allSettled taskNotFound flag + variable array) also blocks re-wait.
+        oc_code = 'var ids = ["cm_ocdead7777"]; return await Promise.allSettled([T.t3_background_wait({taskIds: ids})]);'
+        oc_base = {"sessionID": "sw-oc", "cwd": str(self.repo), "tool": "execute", "input": {"code": oc_code}}
+        self.assertEqual(self.hook_inproc(mod, "opencode", "PreToolUse", oc_base)["decision"], "allow")
+        self.hook_inproc(mod, "opencode", "PostToolUse", dict(oc_base, status="completed", taskNotFound=True))
+        oc_retry = self.hook_inproc(mod, "opencode", "PreToolUse", oc_base)
+        self.assertEqual(oc_retry["decision"], "deny")
+        self.assertIn("cm_ocdead7777", oc_retry["reason"])
+
+    def test_post_edit_skips_markdown_and_reports_git_pre_push_summary(self):
+        agent_dir = self.repo / ".agent"
+        agent_dir.mkdir()
+        check = agent_dir / "post-edit.sh"
+        check.write_text("#!/bin/sh\necho 'should not run on docs' >&2\nexit 1\n")
+        check.chmod(0o755)
+        doc = self.repo / "NOTES.md"
+        doc.write_text("# hi\n")
+        resp = self.run_hook(
+            "claude", "PostToolUse",
+            {"session_id": "s-md", "cwd": str(self.repo), "tool_name": "Write", "tool_input": {"file_path": str(doc)}},
+        )
+        self.assertEqual(resp, {})
+        report_data = json.loads(self.metrics("report", "--repo", str(self.repo), "--json"))
+        self.assertEqual(report_data["events"]["claude"]["post_edit_runs"], 0)
+
+        # GitPrePush events summarize cleanly instead of printing an empty `| git | 1 | 0 |` row.
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with (self.metrics_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
+            for w, ra in ((0, 0), (1, 2)):
+                fh.write(json.dumps({
+                    "ts": now, "harness": "git", "session": "git-pre-push", "repo": self.repo.name,
+                    "event": "GitPrePush", "tool": "git-push", "cat": "git",
+                    "loc": 550 if w else 40, "files": 3, "removed_asserts": ra, "warnings": w,
+                }) + "\n")
+        text = self.metrics("report", "--repo", str(self.repo))
+        self.assertNotIn("| git |", text)
+        self.assertIn("git pre-push: 2 pushes (1 warnings, 2 removed test asserts)", text)
+
 
 if __name__ == "__main__":
     unittest.main()

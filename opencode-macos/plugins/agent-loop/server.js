@@ -63,6 +63,16 @@ function runAgentHook(eventName, payload) {
   }
 }
 
+function resultHasTaskNotFound(result) {
+  if (!result) return false;
+  if (typeof result.content === 'string') return result.content.includes('task_not_found');
+  if (Array.isArray(result.content)) {
+    return result.content.some((p) => p && typeof p.text === 'string' && p.text.includes('task_not_found'));
+  }
+  if (typeof result.output === 'string') return result.output.includes('task_not_found');
+  return false;
+}
+
 function appendContextToResult(result, text) {
   if (!result || !text) return result;
   if (typeof result.content === 'string') {
@@ -117,6 +127,7 @@ export default {
         input: event.input,
         status: event.status,
         error: event.status === 'error' ? String(event.error || '') : '',
+        taskNotFound: resultHasTaskNotFound(event.result),
       });
       const notes = [];
       const fromBefore = pendingByCall.get(event.id);
