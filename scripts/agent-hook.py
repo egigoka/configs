@@ -359,9 +359,10 @@ def extract_mcp_call(tool_name: str, tool_args: dict) -> tuple[str, dict]:
 
 
 def strip_js_strings_and_comments(code: str, keep_exact: frozenset[str] = frozenset()) -> str:
-    """Replace JS comments and string/template bodies with spaces, preserving exact keep_exact literals."""
+    """Replace JS comments and string/template text with spaces, preserving keep_exact literals and ${...} expressions."""
     out: list[str] = []
     i, n = 0, len(code)
+    template_brace_depths: list[int] = []
     while i < n:
         ch = code[i]
         if ch == "/" and i + 1 < n and code[i + 1] == "/":
@@ -379,7 +380,7 @@ def strip_js_strings_and_comments(code: str, keep_exact: frozenset[str] = frozen
             if i < n:
                 out.append("  ")
                 i += 2
-        elif ch in ("'", '"', "`"):
+        elif ch in ("'", '"'):
             quote = ch
             start = i
             i += 1
@@ -397,6 +398,54 @@ def strip_js_strings_and_comments(code: str, keep_exact: frozenset[str] = frozen
                 out.append(lit)
             else:
                 out.append("".join("\n" if c == "\n" else " " for c in lit))
+        elif ch == "`":
+            out.append(" ")
+            i += 1
+            while i < n:
+                if code[i] == "\\" and i + 1 < n:
+                    out.append("  ")
+                    i += 2
+                elif code[i] == "$" and i + 1 < n and code[i + 1] == "{":
+                    out.append("  ")
+                    i += 2
+                    template_brace_depths.append(0)
+                    break
+                elif code[i] == "`":
+                    out.append(" ")
+                    i += 1
+                    break
+                else:
+                    out.append("\n" if code[i] == "\n" else " ")
+                    i += 1
+        elif template_brace_depths and ch == "{":
+            template_brace_depths[-1] += 1
+            out.append(ch)
+            i += 1
+        elif template_brace_depths and ch == "}":
+            if template_brace_depths[-1] > 0:
+                template_brace_depths[-1] -= 1
+                out.append(ch)
+                i += 1
+            else:
+                template_brace_depths.pop()
+                out.append(" ")
+                i += 1
+                while i < n:
+                    if code[i] == "\\" and i + 1 < n:
+                        out.append("  ")
+                        i += 2
+                    elif code[i] == "$" and i + 1 < n and code[i + 1] == "{":
+                        out.append("  ")
+                        i += 2
+                        template_brace_depths.append(0)
+                        break
+                    elif code[i] == "`":
+                        out.append(" ")
+                        i += 1
+                        break
+                    else:
+                        out.append("\n" if code[i] == "\n" else " ")
+                        i += 1
         else:
             out.append(ch)
             i += 1
@@ -520,7 +569,13 @@ def extract_bg_wait_calls(tool_name: str, tool_args: dict) -> list[list[str]]:
                     prefix_stripped = stripped[:match.start()]
                     # Resolve only unambiguous single-assignment literal arrays before the call.
                     assigns = list(re.finditer(rf"\b{re.escape(var_name)}\s*=(?!=)", prefix_stripped))
-                    mutated = bool(re.search(rf"\b{re.escape(var_name)}\s*\.\s*(?:push|pop|shift|unshift|splice)\s*\(", prefix_stripped))
+                    mutated = bool(
+                        re.search(
+                            rf"\b{re.escape(var_name)}\s*(?:\[[^\]]*\]\s*=(?!=)|\.\s*(?:push|pop|shift|unshift|splice|fill|copyWithin|reverse|sort)\s*\()"
+                            rf"|\bObject\.assign\s*\(\s*{re.escape(var_name)}\b",
+                            prefix_stripped,
+                        )
+                    )
                     if len(assigns) == 1 and not mutated:
                         after_eq = code[assigns[0].end():match.start()].lstrip()
                         if after_eq.startswith("["):

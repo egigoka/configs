@@ -839,6 +839,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
             "var pr = await t3.pull_request_create(prArgs); return pr;",
             "const {pull_request_create} = t; return await pull_request_create(prArgs);",
             "const {pull_request_create: mkPr} = t; return await mkPr(prArgs);",
+            "return `${await t3.pull_request_create(prArgs)}`;",
             "return await t.pull_request_read({number: 7});",
             "return await t.ci_logs({number: 7});",
         ):
@@ -943,25 +944,26 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         )
         self.assertEqual(live_retry["decision"], "allow")
 
-        # Reassigned taskIds variable must NOT resolve to the earlier live assignment.
-        reassigned = (
-            'let taskIds = ["cm_live777777"];\n'
-            'taskIds = ["cm_dead888888"];\n'
-            'return await T.t3_background_wait({taskIds});'
-        )
-        self.hook_inproc(
-            mod, "opencode", "PostToolUse",
-            {"sessionID": "sw-re", "cwd": str(self.repo), "tool": "execute",
-             "input": {"code": reassigned}, "status": "completed", "taskNotFound": "all"},
-        )
-        self.assertEqual(
-            self.hook_inproc(
-                mod, "opencode", "PreToolUse",
-                {"sessionID": "sw-re", "cwd": str(self.repo), "tool": "execute",
-                 "input": {"code": 'return await T.t3_background_wait({taskIds:["cm_live777777"]})'}},
-            )["decision"],
-            "allow",
-        )
+        # Reassigned or index-mutated taskIds variable must NOT resolve to the earlier live assignment.
+        for label, code in (
+            ("reassigned", 'let taskIds = ["cm_live777777"];\ntaskIds = ["cm_dead888888"];\nreturn await T.t3_background_wait({taskIds});'),
+            ("indexed", 'const taskIds = ["cm_live777777"];\ntaskIds[0] = "cm_dead888888";\nreturn await T.t3_background_wait({taskIds});'),
+        ):
+            with self.subTest(ambiguous=label):
+                sid = f"sw-{label}"
+                self.hook_inproc(
+                    mod, "opencode", "PostToolUse",
+                    {"sessionID": sid, "cwd": str(self.repo), "tool": "execute",
+                     "input": {"code": code}, "status": "completed", "taskNotFound": "all"},
+                )
+                self.assertEqual(
+                    self.hook_inproc(
+                        mod, "opencode", "PreToolUse",
+                        {"sessionID": sid, "cwd": str(self.repo), "tool": "execute",
+                         "input": {"code": 'return await T.t3_background_wait({taskIds:["cm_live777777"]})'}},
+                    )["decision"],
+                    "allow",
+                )
 
     def test_post_edit_skips_markdown_and_reports_git_pre_push_summary(self):
         agent_dir = self.repo / ".agent"
