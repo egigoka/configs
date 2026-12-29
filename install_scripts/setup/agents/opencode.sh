@@ -35,6 +35,22 @@ configure_graphify_agent() {
     return 0
   fi
 
+  local os arch
+  os=${SETUP_OS:-$(uname -s)}
+  arch=$(uname -m)
+  case "$os:$arch" in
+    Darwin:x86_64|Darwin:amd64|Darwin:aarch64|Darwin:arm64|Linux:x86_64|Linux:amd64|Linux:aarch64|Linux:arm64) ;;
+    *)
+      printf 'Graphify has no prebuilt runtime for %s/%s; skipping\n' "$os" "$arch" >&2
+      return 0
+      ;;
+  esac
+  if [ "$os" = Linux ] && { [ -f /etc/alpine-release ] || [ "${ID:-}" = alpine ]; } && \
+    [ "$arch" != x86_64 ] && [ "$arch" != amd64 ]; then
+    printf 'Graphify has no musl wheels for %s/%s; skipping\n' "$os" "$arch" >&2
+    return 0
+  fi
+
   local tag version wheel graphify installed_version=''
   export PATH="$HOME/.local/bin:$PATH"
   graphify=$(command -v graphify 2>/dev/null || printf '%s' "$HOME/.local/bin/graphify")
@@ -93,6 +109,14 @@ build_opencode_codex_auth_fork() {
 }
 
 install_opencode_codex_auth_fork() {
+  case "$(uname -m)" in
+    x86_64|amd64|aarch64|arm64) ;;
+    *)
+      printf 'OpenCode/Kilo have no release for %s/%s; skipping opencode-codex-auth\n' "$(uname -s)" "$(uname -m)" >&2
+      return 0
+      ;;
+  esac
+
   local repo_url=https://github.com/egigoka/opencode-codex-auth.git
   local checkout="$HOME/.local/share/opencode-codex-auth"
   local origin_url
@@ -140,16 +164,23 @@ install_opencode_tools() {
   install_latest_npm_packages open-computer-use || return
   bash "$CONFIGS_DIR/install_scripts/install_opencode.sh" || return
 
-  local kilo_have kilo_latest
-  kilo_have=$(kilo --version 2>/dev/null || true)
-  if [ -z "$kilo_have" ]; then
-    npm install -g "@kilocode/cli@latest" || return
-  else
-    kilo_latest=$(npm view "@kilocode/cli" version 2>/dev/null || true)
-    if [ -n "$kilo_latest" ] && [ "$kilo_have" != "$kilo_latest" ]; then
-      npm install -g "@kilocode/cli@latest" || return
-    fi
-  fi
+  case "$(uname -m)" in
+    x86_64|amd64|aarch64|arm64)
+      local kilo_have kilo_latest
+      kilo_have=$(kilo --version 2>/dev/null || true)
+      if [ -z "$kilo_have" ]; then
+        npm install -g "@kilocode/cli@latest" || return
+      else
+        kilo_latest=$(npm view "@kilocode/cli" version 2>/dev/null || true)
+        if [ -n "$kilo_latest" ] && [ "$kilo_have" != "$kilo_latest" ]; then
+          npm install -g "@kilocode/cli@latest" || return
+        fi
+      fi
+      ;;
+    *)
+      printf '@kilocode/cli has no release for %s/%s; skipping\n' "$(uname -s)" "$(uname -m)" >&2
+      ;;
+  esac
 
   if [ "$(uname -s)" = Darwin ] && [ -x /Applications/VSCodium.app/Contents/Resources/app/bin/codium ]; then
     local kilo_extension_platform kilo_ext_api kilo_extension_metadata kilo_extension_version kilo_extension_url temp_dir vsix
@@ -192,10 +223,20 @@ install_opencode_builds() {
 }
 
 install_cua_driver() {
-  if [ "${SETUP_OS:-$(uname -s)}" = Linux ] && { [ -f /etc/alpine-release ] || [ "${ID:-}" = alpine ]; }; then
+  local os arch
+  os=${SETUP_OS:-$(uname -s)}
+  arch=$(uname -m)
+  if [ "$os" = Linux ] && { [ -f /etc/alpine-release ] || [ "${ID:-}" = alpine ]; }; then
     printf 'cua-driver has no musl/Alpine release; skipping\n' >&2
     return 0
   fi
+  case "$os:$arch" in
+    Darwin:x86_64|Darwin:amd64|Darwin:aarch64|Darwin:arm64|Linux:x86_64|Linux:amd64|Linux:aarch64|Linux:arm64) ;;
+    *)
+      printf 'cua-driver has no release for %s/%s; skipping\n' "$os" "$arch" >&2
+      return 0
+      ;;
+  esac
   local installer="$CONFIGS_DIR/install_scripts/install_cua_driver.sh"
   local version driver installed_version=''
   driver=$(command -v cua-driver 2>/dev/null || printf '%s' "$HOME/.local/bin/cua-driver")

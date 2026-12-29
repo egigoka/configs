@@ -46,7 +46,7 @@ install_local_node() {
     *) echo "Unsupported OS for local node install: $(uname -s)" >&2; return 1 ;;
   esac
   case "$(uname -m)" in
-    x86_64) arch=x64 ;; aarch64|arm64) arch=arm64 ;;
+    x86_64|amd64) arch=x64 ;; aarch64|arm64) arch=arm64 ;;
     *) echo "Unsupported arch for local node install: $(uname -m)" >&2; return 1 ;;
   esac
   dest="$HOME/.local/node"
@@ -62,6 +62,17 @@ install_local_node() {
   export PATH="$HOME/.local/bin:$PATH"
 }
 if ! node_ok; then
+  if [ "$(uname -s)" = Linux ] && { [ -f /etc/alpine-release ] || [ "${ID:-}" = alpine ]; }; then
+    echo "node too old for rea-agents and official Linux binaries require glibc; skipping rea" >&2
+    exit 0
+  fi
+  case "$(uname -m)" in
+    x86_64|amd64|aarch64|arm64) ;;
+    *)
+      echo "node too old for rea-agents and no local node build for $(uname -m); skipping rea" >&2
+      exit 0
+      ;;
+  esac
   echo "node missing or too old for rea-agents; installing user-local node..."
   install_local_node || {
     echo "Error: could not install a new enough node" >&2

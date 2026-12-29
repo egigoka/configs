@@ -131,6 +131,15 @@ install_usage() {
     echo "uv not found; skipping usage install" >&2
     return 0
   fi
+  if [ "${SETUP_OS:-$(uname -s)}" = Linux ] && { [ -f /etc/alpine-release ] || [ "${ID:-}" = alpine ]; }; then
+    case "$(uname -m)" in
+      x86_64|amd64|aarch64|arm64|armv7l) ;;
+      *)
+        printf 'usage has no musl wheels for Linux/%s; skipping\n' "$(uname -m)" >&2
+        return 0
+        ;;
+    esac
+  fi
 
   uv tool install --force --refresh "git+https://github.com/egigoka/usage.git@main"
 }

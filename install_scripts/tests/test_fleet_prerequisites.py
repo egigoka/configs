@@ -210,6 +210,81 @@ class FleetPrerequisiteTests(unittest.TestCase):
         self.assertIn("no musl/Alpine release", result.stderr)
         self.assertEqual(result.stdout, "")
 
+    def test_unsupported_arch_skips_incompatible_agent_tools(self):
+        scripts_dir = MODULE.parents[1]
+        opencode = MODULE.parent / "agents/opencode.sh"
+        result = self.run_shell(f'''
+            mkdir -p "$HOME/bin"
+            cat >"$HOME/bin/uname" <<'EOF'
+#!/bin/sh
+case "$1" in
+  -s) echo Linux ;;
+  -m) echo i686 ;;
+  *) echo Linux ;;
+esac
+EOF
+            chmod +x "$HOME/bin/uname"
+            PATH="$HOME/bin:$PATH"
+
+            # Direct scripts skip cleanly on i686.
+            bash "{scripts_dir}/install_opencode.sh" || exit 11
+            PATH="$HOME/bin:/usr/bin:/bin" bash "{scripts_dir}/install_opencode_plugins.sh" || exit 12
+
+            # Functions in packages.sh and opencode.sh skip cleanly on i686 Alpine.
+            source "{opencode}"
+            SETUP_OS=Linux ID=alpine CONFIGS_DIR="{scripts_dir.parent}"
+            command() {{
+                if [ "$*" = "-v uv" ]; then return 0; fi
+                builtin command "$@"
+            }}
+            uv() {{ echo unexpected-uv; return 91; }}
+            npm() {{ echo unexpected-npm; return 92; }}
+            git() {{ echo unexpected-git; return 93; }}
+            bash() {{ echo unexpected-bash; return 94; }}
+            install_latest_npm_packages() {{ return 0; }}
+            install_macos_android_tools() {{ return 0; }}
+            install_macos_mobile_mcp_tools() {{ return 0; }}
+
+            configure_graphify_agent || exit 13
+            install_opencode_codex_auth_fork || exit 14
+            install_usage || exit 15
+            ID=debian install_cua_driver || exit 16
+            # install_opencode_tools delegates to install_opencode.sh, then skips @kilocode/cli.
+            bash() {{ command bash "$@"; }}
+            install_opencode_tools || exit 17
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("OpenCode has no release for Linux/i686; skipping", result.stderr)
+        self.assertIn("bun has no release for Linux/i686; skipping", result.stderr)
+        self.assertIn("Graphify has no prebuilt runtime for Linux/i686; skipping", result.stderr)
+        self.assertIn("skipping opencode-codex-auth", result.stderr)
+        self.assertIn("usage has no musl wheels for Linux/i686; skipping", result.stderr)
+        self.assertIn("cua-driver has no release for Linux/i686; skipping", result.stderr)
+        self.assertIn("@kilocode/cli has no release for Linux/i686; skipping", result.stderr)
+
+    def test_update_rea_skips_when_node_too_old_on_alpine_or_unsupported_arch(self):
+        update_rea = MODULE.parents[1] / "update_rea.sh"
+        result = self.run_shell(f'''
+            mkdir -p "$HOME/bin"
+            cat >"$HOME/bin/uname" <<'EOF'
+#!/bin/sh
+case "$1" in
+  -s) echo Linux ;;
+  -m) echo i686 ;;
+  *) echo Linux ;;
+esac
+EOF
+            cat >"$HOME/bin/node" <<'EOF'
+#!/bin/sh
+echo v20.0.0
+EOF
+            chmod +x "$HOME/bin/uname" "$HOME/bin/node"
+            PATH="$HOME/bin:/usr/bin:/bin" ID=alpine bash "{update_rea}" "{MODULE.parents[2]}"
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("skipping rea", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

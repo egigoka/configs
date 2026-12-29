@@ -4,6 +4,16 @@ set -euo pipefail
 # shellcheck source=install_scripts/github_release.sh
 source "$(dirname "${BASH_SOURCE[0]}")/github_release.sh"
 
+os=$(uname -s)
+arch=$(uname -m)
+case "$os:$arch" in
+  Darwin:x86_64|Darwin:amd64|Darwin:aarch64|Darwin:arm64|Linux:x86_64|Linux:amd64|Linux:aarch64|Linux:arm64) ;;
+  *)
+    printf 'OpenCode has no release for %s/%s; skipping\n' "$os" "$arch" >&2
+    exit 0
+    ;;
+esac
+
 install_dir="${OPENCODE_INSTALL_DIR:-${XDG_BIN_DIR:-$HOME/.local/bin}}"
 binary="$install_dir/opencode"
 if [ -x "$binary" ] && latest=$(github_release_tag egigoka/opencode); then

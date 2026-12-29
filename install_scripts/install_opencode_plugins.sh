@@ -14,6 +14,13 @@ build_opencode_plugin() {
 
 # setup.sh never installs bun, so self-install user-local (nodejs-style).
 if ! command -v bun >/dev/null 2>&1; then
+  case "$(uname -s):$(uname -m)" in
+    Darwin:x86_64|Darwin:amd64|Darwin:aarch64|Darwin:arm64|Linux:x86_64|Linux:amd64|Linux:aarch64|Linux:arm64) ;;
+    *)
+      printf 'bun has no release for %s/%s; skipping OpenCode v2 plugins\n' "$(uname -s)" "$(uname -m)" >&2
+      exit 0
+      ;;
+  esac
   echo "bun not found; installing to ~/.bun..."
   export BUN_INSTALL="$HOME/.bun"
   curl -fsSL https://bun.sh/install | bash || exit 1
