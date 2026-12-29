@@ -470,7 +470,7 @@ if status is-interactive
     if not test -s "$_dircolors_cache"; or test "$_dircolors_binary" -nt "$_dircolors_cache"; or test "$_dircolors_source" -nt "$_dircolors_cache"
       command mkdir -p (dirname "$_dircolors_cache")
       set -l _dircolors_temp (command mktemp "$_dircolors_cache.XXXXXX")
-      if env TERM=$_dircolors_term command "$_dircolors_binary" -c "$_dircolors_source" >"$_dircolors_temp"
+      if command env TERM=$_dircolors_term "$_dircolors_binary" -c "$_dircolors_source" >"$_dircolors_temp"
         command mv -f "$_dircolors_temp" "$_dircolors_cache"
       else
         command rm -f "$_dircolors_temp"
