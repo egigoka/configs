@@ -63,12 +63,6 @@ SUPPORT_RELOCATIONS: dict[str, list[tuple[str, str]]] = {
 }
 
 TRANSFORMS: dict[str, list[tuple[str, str]]] = {
-    "full-send": [
-        (
-            "3. **Get feedback.** Use the `sol-loop` skill to verify changes.",
-            "3. **Review the diff yourself.** Use the current model. Fix any issues and rerun the relevant checks.",
-        ),
-    ],
     "code-review": [
         (
             "The issue tracker should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.",
@@ -81,16 +75,8 @@ TRANSFORMS: dict[str, list[tuple[str, str]]] = {
     ],
     "blast-radius": [
         (
-            "1. Read the change. The diff, the symbols it adds, changes, and deletes, and what it now does differently, including the part the diff doesn't spell out. Use `why` step 2 to pull the PR and commits.",
-            "1. Read the change. Inspect the diff, PR, commits, and every symbol it adds, changes, or deletes. Work out what now behaves differently, including effects the diff does not state explicitly. Use the available Git and hosting tools directly; `why` is optional.",
-        ),
-        (
             "6. For a big or wide change, run it as an `arena`. Ask more than one model the same question and merge the answers. Different models catch different real bugs.",
             "6. For a big or wide change, dispatch independent review subagents in parallel when the active harness supports it, then verify and merge their findings yourself. A single-agent review remains valid when delegation is unavailable.",
-        ),
-        (
-            "Same rules as `why`. Cite a real `file:line`, a search that finds nothing is still an answer, and never make up a caller or an API.",
-            "Calibrate confidence from the evidence. Cite a real `file:line`; a search that finds nothing is still an answer. Never invent a caller or API.",
         ),
     ],
     "typescript-best-practices": [
@@ -113,7 +99,7 @@ TRANSFORMS: dict[str, list[tuple[str, str]]] = {
             "At the end of the run, before handing back, check that the log tells the truth. Use the active harness's current conversation history or targeted session-search tool. Never search unrelated private sessions. Walk the log against what actually happened:",
         ),
         (
-            "Before handing back, spawn a subagent on a different model family from the one that did the work. Self-review is not a substitute. The subagent reads the audit trail and the run's transcript, then flags what the user should pay attention to. Not a redo of the work, a scan for what's suboptimal or risky.",
+            "Before handing back, spawn a subagent on another vendor's model than the one that did the work. Self-review is not a substitute. The subagent reads the audit trail and the run's transcript, then flags what the user should pay attention to. Not a redo of the work, a scan for what's suboptimal or risky. Pick each subagent's reasoning level for the job, per the Subagents section of the **poteto-mode** skill.",
             "Before handing back, spawn an independent review subagent when delegation is available. Use a different model family when the harness supports model selection; otherwise use a fresh isolated subagent. If delegation is unavailable, perform a clearly labelled independent second pass. The review reads the audit trail and available run history, then flags what the user should scrutinize. It is a risk scan, not a redo of the work.",
         ),
         (
