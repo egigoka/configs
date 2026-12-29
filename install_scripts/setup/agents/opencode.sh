@@ -192,6 +192,10 @@ install_opencode_builds() {
 }
 
 install_cua_driver() {
+  if [ "${SETUP_OS:-$(uname -s)}" = Linux ] && { [ -f /etc/alpine-release ] || [ "${ID:-}" = alpine ]; }; then
+    printf 'cua-driver has no musl/Alpine release; skipping\n' >&2
+    return 0
+  fi
   local installer="$CONFIGS_DIR/install_scripts/install_cua_driver.sh"
   local version driver installed_version=''
   driver=$(command -v cua-driver 2>/dev/null || printf '%s' "$HOME/.local/bin/cua-driver")

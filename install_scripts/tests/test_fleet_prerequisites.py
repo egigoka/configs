@@ -110,6 +110,106 @@ class FleetPrerequisiteTests(unittest.TestCase):
         self.assertIn("private key not on this machine", result.stderr)
         self.assertIn("sudo -v", result.stdout)
 
+    def test_alpine_standard_prerequisites_restore_fish_plugins_and_use_github_cli(self):
+        platform_standard = MODULE.parent / "platform-standard.sh"
+        core = MODULE.parent / "core.sh"
+        result = self.run_shell(f'''
+            source "{core}"
+            source "{platform_standard}"
+            SETUP_OS=Linux ID=alpine USER=root
+            CONFIGS_DIR="$HOME/configs"
+            mkdir -p "$CONFIGS_DIR/fish" "$CONFIGS_DIR/zsh/ZSH_CUSTOM/dircolors-solarized" "$HOME/.local/bin"
+            printf 'jorgebucaran/fisher\\n' >"$CONFIGS_DIR/fish/fish_plugins"
+            printf '#!/bin/sh\\nexit 0\\n' >"$CONFIGS_DIR/zsh/ZSH_CUSTOM/install_themes_plugins.sh"
+            printf '#!/bin/sh\\nexit 0\\n' >"$HOME/.local/bin/vf"
+            chmod +x "$HOME/.local/bin/vf"
+            git -C "$CONFIGS_DIR" init -q
+            git -C "$CONFIGS_DIR" config user.email test@example.com
+            git -C "$CONFIGS_DIR" config user.name Test
+            git -C "$CONFIGS_DIR" add fish/fish_plugins
+            git -C "$CONFIGS_DIR" commit -q -m init
+            # Simulate a prior failed fisher run that removed fish/fish_plugins.
+            rm -f "$CONFIGS_DIR/fish/fish_plugins"
+            uname() {{ echo Linux; }}
+            getent() {{ echo 'root:x:0:0:root:/root:/usr/bin/fish'; }}
+            command() {{
+                if [ "$*" = "-v fish" ]; then echo /usr/bin/fish; return 0; fi
+                if [ "$*" = "-v gh" ]; then return 1; fi
+                if [ "$1" = "-v" ]; then return 0; fi
+                builtin command "$@"
+            }}
+            fish() {{
+                printf 'fish %s\\n' "$*" >>"$HOME/trace"
+                return 0
+            }}
+            install_if_missing() {{
+                printf 'install %s\\n' "$*" >>"$HOME/trace"
+                return 0
+            }}
+            install_starship() {{ return 0; }}
+            install_cua_runtime_packages() {{ return 0; }}
+            uv() {{ return 0; }}
+            setup_standard_prerequisites || exit
+            test -f "$CONFIGS_DIR/fish/fish_plugins" || exit 91
+            cat "$HOME/trace"
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("fisher install jorgebucaran/fisher", result.stdout)
+        self.assertIn("install github-cli", result.stdout)
+        self.assertNotIn("install gh\n", result.stdout)
+
+    def test_failed_fisher_restores_fish_plugins_before_returning(self):
+        platform_standard = MODULE.parent / "platform-standard.sh"
+        core = MODULE.parent / "core.sh"
+        result = self.run_shell(f'''
+            source "{core}"
+            source "{platform_standard}"
+            SETUP_OS=Linux ID=alpine USER=root
+            CONFIGS_DIR="$HOME/configs"
+            mkdir -p "$CONFIGS_DIR/fish" "$CONFIGS_DIR/zsh/ZSH_CUSTOM/dircolors-solarized"
+            printf 'jorgebucaran/fisher\\n' >"$CONFIGS_DIR/fish/fish_plugins"
+            printf '#!/bin/sh\\nexit 0\\n' >"$CONFIGS_DIR/zsh/ZSH_CUSTOM/install_themes_plugins.sh"
+            git -C "$CONFIGS_DIR" init -q
+            git -C "$CONFIGS_DIR" config user.email test@example.com
+            git -C "$CONFIGS_DIR" config user.name Test
+            git -C "$CONFIGS_DIR" add fish/fish_plugins
+            git -C "$CONFIGS_DIR" commit -q -m init
+            uname() {{ echo Linux; }}
+            getent() {{ echo 'root:x:0:0:root:/root:/usr/bin/fish'; }}
+            command() {{
+                if [ "$*" = "-v fish" ]; then echo /usr/bin/fish; return 0; fi
+                if [ "$1" = "-v" ]; then return 0; fi
+                builtin command "$@"
+            }}
+            fish() {{
+                case "$*" in
+                    *fisher*)
+                        rm -f "$CONFIGS_DIR/fish/fish_plugins"
+                        return 19
+                        ;;
+                esac
+                return 0
+            }}
+            setup_standard_prerequisites
+            status=$?
+            test "$status" -eq 19 || exit 91
+            test -f "$CONFIGS_DIR/fish/fish_plugins" || exit 92
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cua_driver_skips_on_alpine(self):
+        opencode = MODULE.parent / "agents/opencode.sh"
+        result = self.run_shell(f'''
+            source "{opencode}"
+            SETUP_OS=Linux ID=alpine
+            CONFIGS_DIR="$HOME"
+            bash() {{ echo unexpected-cua-install; return 99; }}
+            install_cua_driver
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no musl/Alpine release", result.stderr)
+        self.assertEqual(result.stdout, "")
+
 
 if __name__ == "__main__":
     unittest.main()

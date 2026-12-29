@@ -226,7 +226,7 @@ function fisher --argument-names cmd --description "A plugin manager for Fish"
                 end
 
                 string replace --regex -- $HOME \~ $commit_plugins >$fish_plugins
-            else
+            else if not set --query failed_plugins[1]
                 set --erase _fisher_plugins
                 command rm -f $fish_plugins
             end

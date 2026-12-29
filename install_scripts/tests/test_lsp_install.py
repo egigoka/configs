@@ -184,6 +184,29 @@ install_lua_lsp
         active = json.loads(proc.stdout)
         self.assertEqual([s["extensions"] for s in active["servers"]], [["ok"]])
 
+    def test_alpine_uses_native_packages_for_clangd_rust_analyzer_and_lua(self):
+        env = dict(self.env, SETUP_OS="Linux", ID="alpine")
+        proc = subprocess.run(
+            ["/bin/bash", "-c", f'''
+source "{INSTALLER}" "{ROOT}"
+SETUP_OS=Linux
+ID=alpine
+have_bin() {{ return 1; }}
+github_release_tag() {{ echo unexpected-github-download >>"$TEST_TRACE"; return 99; }}
+install_if_missing() {{ echo "pkg $*" >>"$TEST_TRACE"; }}
+install_clangd_lsp
+install_rust_analyzer_lsp
+install_lua_lsp
+'''],
+            env=env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.trace.read_text().splitlines(), [
+            "pkg clang-extra-tools",
+            "pkg rust-analyzer",
+            "pkg lua-language-server",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

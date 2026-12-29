@@ -22,17 +22,28 @@ setup_standard_prerequisites() {
   fish --no-config -c "set -Ux sponge_purge_only_on_exit true"
 
   # setup default shell
+  local fish_path
+  fish_path=$(command -v fish)
   case "$(uname -s)" in
     Darwin) current_shell=$(dscl . -read "/Users/$USER" UserShell | awk '{print $2}') ;;
-    *)      current_shell=$(getent passwd "$USER" | cut -d: -f7) ;;
+    *)
+      if command -v getent >/dev/null 2>&1; then
+        current_shell=$(getent passwd "$USER" | cut -d: -f7)
+      else
+        current_shell=$(awk -F: -v u="$USER" '$1==u{print $7; exit}' /etc/passwd 2>/dev/null)
+      fi
+      ;;
   esac
-  if [ "$current_shell" != "$(which fish)" ]; then
-    fish_path="$(which fish)"
+  if [ -n "$fish_path" ] && [ "$current_shell" != "$fish_path" ]; then
     echo
     echo "$fish_path"
     echo
-    if ! grep -qxF "$fish_path" /etc/shells; then
-      echo "$fish_path" | sudo tee -a /etc/shells > /dev/null
+    if ! grep -qxF "$fish_path" /etc/shells 2>/dev/null; then
+      if [ "$(id -u)" -eq 0 ]; then
+        printf '%s\n' "$fish_path" >> /etc/shells
+      else
+        printf '%s\n' "$fish_path" | sudo tee -a /etc/shells > /dev/null
+      fi
     fi
     chsh -s "$fish_path" "$USER"
   fi
@@ -46,7 +57,7 @@ setup_standard_prerequisites() {
   ZSH_CUSTOM="$CONFIGS_DIR/zsh/ZSH_CUSTOM" sh "$CONFIGS_DIR/zsh/ZSH_CUSTOM/install_themes_plugins.sh" || return
 
   # dircolors-solarized
-  [ -d "$HOME/configs/zsh/ZSH_CUSTOM/dircolors-solarized" ] || git clone https://github.com/seebi/dircolors-solarized "$HOME/configs/zsh/ZSH_CUSTOM/dircolors-solarized" || return
+  [ -d "$CONFIGS_DIR/zsh/ZSH_CUSTOM/dircolors-solarized" ] || git clone https://github.com/seebi/dircolors-solarized "$CONFIGS_DIR/zsh/ZSH_CUSTOM/dircolors-solarized" || return
   # zsh config
   #sh ~/configs/install_scripts/install_omz.sh
   #install_link ~/configs/zsh/.zshrc ~/.zshrc
@@ -54,9 +65,18 @@ setup_standard_prerequisites() {
 
   # install fisher and fish plugins
   install_link "$CONFIGS_DIR/fish" "$HOME/.config/fish" || return
+  if [ ! -f "$CONFIGS_DIR/fish/fish_plugins" ]; then
+    git -C "$CONFIGS_DIR" checkout -- fish/fish_plugins || return
+  fi
   FISH_PLUGINS=$(grep -v '^[[:space:]]*$' "$CONFIGS_DIR/fish/fish_plugins" | tr '\n' ' ')
-  fish -c "cat $CONFIGS_DIR/install_scripts/install_fisher.fish | source && fisher install $FISH_PLUGINS" || return
-  git -C "$CONFIGS_DIR" checkout fish/fish_plugins
+  if [ -z "${FISH_PLUGINS//[[:space:]]/}" ]; then
+    printf 'No fish plugins found in %s/fish/fish_plugins\n' "$CONFIGS_DIR" >&2
+    return 1
+  fi
+  local fisher_status=0
+  fish -c "cat $CONFIGS_DIR/install_scripts/install_fisher.fish | source && fisher install $FISH_PLUGINS" || fisher_status=$?
+  git -C "$CONFIGS_DIR" checkout -- fish/fish_plugins 2>/dev/null || true
+  [ "$fisher_status" -eq 0 ] || return "$fisher_status"
 
   # apps that used in shell config
   if ! command -v pay-respects >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/pay-respects" ]; then
@@ -74,7 +94,7 @@ setup_standard_prerequisites() {
   command -v difft >/dev/null 2>&1 || [ -x "$HOME/.local/bin/difft" ] || install_if_missing difftastic || sh "$CONFIGS_DIR/install_scripts/install_difftastic.sh" || return
   if ! command -v gh >/dev/null 2>&1; then
     case "${ID:-}" in
-      arch) install_if_missing github-cli || return ;;
+      arch|alpine) install_if_missing github-cli || return ;;
       *) install_if_missing gh || return ;;
     esac
   fi

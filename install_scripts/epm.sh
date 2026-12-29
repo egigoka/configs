@@ -33,9 +33,14 @@ case "$(uname -s)" in
           uninstall() { _zypper -n remove "$@"; }
           ;;
         alpine)
-          updateall() { apk upgrade --available; }
-          install() { apk add "$@"; }
-          uninstall() { apk del "$@"; }
+          if [ "$(id -u)" -ne 0 ]; then
+            _apk() { sudo apk "$@"; }
+          else
+            _apk() { apk "$@"; }
+          fi
+          updateall() { _apk upgrade --available; }
+          install() { _apk add "$@"; }
+          uninstall() { _apk del "$@"; }
           ;;
         nixos)
           updateall() { echo "Use NixOS configuration to manage packages"; }

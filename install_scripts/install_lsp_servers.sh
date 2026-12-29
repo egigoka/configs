@@ -34,6 +34,10 @@ have_bin() {
   command -v "$1" >/dev/null 2>&1
 }
 
+is_alpine() {
+  [ "$SETUP_OS" = Linux ] && { [ -f /etc/alpine-release ] || [ "${ID:-}" = alpine ]; }
+}
+
 download_file() {
   curl --fail --location --silent --show-error --connect-timeout 15 --max-time 180 "$1" -o "$2"
 }
@@ -56,7 +60,7 @@ install_npm_lsps() {
 }
 
 install_clangd_lsp() {
-  if have_bin clangd || [ -x /opt/homebrew/opt/llvm/bin/clangd ]; then
+  if have_bin clangd || { [ "$SETUP_OS" = Darwin ] && [ -x /opt/homebrew/opt/llvm/bin/clangd ]; }; then
     return 0
   fi
   case "$SETUP_OS" in
@@ -65,6 +69,7 @@ install_clangd_lsp() {
       [ -f /etc/os-release ] && . /etc/os-release
       case "${ID:-}" in
         rocky) install_if_missing clang-tools-extra ;;
+        alpine) install_if_missing clang-extra-tools ;;
         nixos|steamos) printf 'clangd is managed declaratively via nix/home.nix\n' ;;
         *) install_if_missing clangd ;;
       esac
@@ -85,6 +90,10 @@ install_gopls_lsp() {
 
 install_rust_analyzer_lsp() {
   if have_bin rust-analyzer || [ -x "$HOME/.local/bin/rust-analyzer" ]; then
+    return 0
+  fi
+  if is_alpine; then
+    install_if_missing rust-analyzer || printf 'Warning: rust-analyzer not installed\n' >&2
     return 0
   fi
   local target="" tag="" tmp=""
@@ -113,6 +122,10 @@ install_rust_analyzer_lsp() {
 
 install_lua_lsp() {
   if have_bin lua-language-server || [ -x "$HOME/.local/bin/lua-language-server" ]; then
+    return 0
+  fi
+  if is_alpine; then
+    install_if_missing lua-language-server || printf 'Warning: lua-language-server not installed\n' >&2
     return 0
   fi
   local platform="" tag="" tmp="" dest="$HOME/.local/share/lua-language-server"

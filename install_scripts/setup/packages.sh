@@ -203,11 +203,13 @@ prepare_host_packages() {
         rocky|arch|debian|ubuntu|droidian|opensuse-tumbleweed|opensuse-leap|nixos|steamos)
           ;;
         alpine)
-          install_if_missing git
-          install_if_missing shadow # chsh
-          install_if_missing ncurses # tput in omz
-          install_if_missing tar # GNU tar, BusyBox tar lacks zstd
-          install_if_missing zstd
+          install_if_missing git || return
+          install_if_missing shadow || return # chsh
+          install_if_missing ncurses || return # tput in omz
+          install_if_missing tar || return # GNU tar, BusyBox tar lacks zstd
+          install_if_missing zstd || return
+          install_if_missing curl || return # fisher and release installers
+          install_if_missing unzip || return # uosc and bun installers
           ;;
         *)
           printf 'Unsupported Linux distribution: %s\n' "$ID" >&2
