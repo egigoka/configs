@@ -94,12 +94,12 @@ function fisher --argument-names cmd --description "A plugin manager for Fish"
                             set name (string split -- / \$path)[-1]
                             set url https://gitlab.com/\$path/-/archive/\$repo[2]/\$name-\$repo[2].tar.gz
                         else
-                            set url https://api.github.com/repos/\$repo[1]/tarball/\$repo[2]
+                            set url https://github.com/\$repo[1]/archive/\$repo[2].tar.gz
                         end
 
                         echo Fetching (set_color --underline)\$url(set_color normal)
 
-                        if command curl -q --fail --silent --show-error --location --connect-timeout 15 --max-time 120 \$url -o \$temp/archive.tar.gz
+                        if command curl -q --fail --silent --show-error --location --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 1 \$url -o \$temp/archive.tar.gz
                             and command tar -xzC \$temp -f \$temp/archive.tar.gz
                             and command cp -Rf \$temp/*/* $source
                         else
@@ -114,9 +114,13 @@ function fisher --argument-names cmd --description "A plugin manager for Fish"
                 " &
 
                 set --append pid_list (jobs --last --pid)
+                if test (count $pid_list) -ge 4
+                    wait $pid_list 2>/dev/null
+                    set pid_list
+                end
             end
 
-            wait $pid_list 2>/dev/null
+            set --query pid_list[1] && wait $pid_list 2>/dev/null
 
             for plugin in $fetch_plugins
                 if set --local source $source_plugins[(contains --index -- "$plugin" $fetch_plugins)] && test ! -e $source

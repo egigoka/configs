@@ -55,7 +55,8 @@ class FisherInstallTests(unittest.TestCase):
         binary_dir = self.directory / "bin"
         binary_dir.mkdir()
         curl = binary_dir / "curl"
-        curl.write_text("#!/bin/sh\nexit 22\n")
+        curl_args = self.directory / "curl.args"
+        curl.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" > "{curl_args}"\nexit 22\n')
         curl.chmod(0o755)
         plugins_file = self.config / "fish_plugins"
         plugins_file.write_text("invalid/fleet-fixture\n")
@@ -64,6 +65,10 @@ class FisherInstallTests(unittest.TestCase):
         self.assertIn("Invalid plugin name or host unavailable", result.stderr)
         self.assertTrue(plugins_file.exists())
         self.assertEqual(plugins_file.read_text(), "invalid/fleet-fixture\n")
+        args = curl_args.read_text()
+        self.assertIn("https://github.com/invalid/fleet-fixture/archive/HEAD.tar.gz", args)
+        self.assertNotIn("api.github.com", args)
+        self.assertIn("--retry 3", args)
 
 
 if __name__ == "__main__":
