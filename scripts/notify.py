@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 import argparse
+import asyncio
+import json
 import os
 import socket
 import sys
 import urllib.parse
 import urllib.request
-import uuid
-from http.client import HTTPConnection, HTTPSConnection
 from pathlib import Path
-from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -29,38 +28,38 @@ def send_text(text):
             raise SystemExit(f"telegram error: {r.status} {r.read().decode()}")
 
 
-def send_file(path, caption):
-    boundary = uuid.uuid4().hex
-    head = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="chat_id"\r\n\r\n{chatid}\r\n'
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="caption"\r\n\r\n{caption}\r\n'
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="document"; filename="{path.name}"\r\n'
-        "Content-Type: application/octet-stream\r\n\r\n"
-    ).encode()
-    tail = f"\r\n--{boundary}--\r\n".encode()
-    total = len(head) + path.stat().st_size + len(tail)
-    url = urlparse(API)
-    conn_cls = HTTPSConnection if url.scheme == "https" else HTTPConnection
-    conn = conn_cls(url.hostname, url.port, timeout=600)
+def load_credentials():
+    api_id = os.environ.get("TELEGRAM_API_ID")
+    api_hash = os.environ.get("TELEGRAM_API_HASH")
+    if api_id and api_hash:
+        return int(api_id), api_hash
+    for path in (
+        Path.home() / ".local/share/telegram-reader/credentials.json",
+        HOME_SCRIPTS / "telegram_credentials.json",
+    ):
+        if path.is_file():
+            data = json.loads(path.read_text())
+            return int(data["api_id"]), data["api_hash"]
+    raise SystemExit("telethon credentials not found (set TELEGRAM_API_ID/TELEGRAM_API_HASH)")
+
+
+async def send_file(path, caption):
+    from telethon import TelegramClient
+
+    api_id, api_hash = load_credentials()
+    session_dir = Path.home() / ".local/share/telegram-notify"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(session_dir, 0o700)
+    client = TelegramClient(str(session_dir / "bot"), api_id, api_hash, timeout=60)
     try:
-        conn.putrequest("POST", f"{url.path}/bot{token}/sendDocument")
-        conn.putheader("Content-Type", f"multipart/form-data; boundary={boundary}")
-        conn.putheader("Content-Length", str(total))
-        conn.endheaders()
-        conn.send(head)
-        with path.open("rb") as src:
-            while chunk := src.read(1024 * 1024):
-                conn.send(chunk)
-        conn.send(tail)
-        resp = conn.getresponse()
-        body = resp.read().decode(errors="replace")
-        if resp.status != 200:
-            raise SystemExit(f"telegram error: {resp.status} {body}")
+        await client.connect()
+        if not await client.is_user_authorized():
+            await client.sign_in(bot_token=token)
+        await client.send_file(chatid, str(path), caption=caption)
     finally:
-        conn.close()
+        await client.disconnect()
+        for session in session_dir.glob("bot.session*"):
+            os.chmod(session, 0o600)
 
 
 def main():
@@ -80,7 +79,7 @@ def main():
     for path in args.file:
         if not path.is_file():
             raise SystemExit(f"not a file: {path}")
-        send_file(path, f"[{host}] {path.name}")
+        asyncio.run(send_file(path, f"[{host}] {path.name}"))
 
 
 if __name__ == "__main__":
