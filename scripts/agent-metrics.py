@@ -16,6 +16,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+# T3 provider instances that serve each model family. Antigravity is left out: it is not paid for.
+FAMILY_PROVIDERS = {"gpt": ("codex", "opencode"), "claude": ("claudeAgent",)}
+QUOTA_ERROR_RE = re.compile(r"limit|quota|credit", re.IGNORECASE)
 FIXUP_SUBJECT_RE = re.compile(r"\b(fix|fixup|revert|hotfix|regression|oops)\b", re.IGNORECASE)
 TEST_FILE_RE = re.compile(r"(test|spec)", re.IGNORECASE)
 ASSERT_LINE_RE = re.compile(
@@ -488,7 +491,22 @@ def cmd_log_bench(args: argparse.Namespace) -> int:
     return append_benchmark(json.loads(args.json))
 
 
+def model_family(model: str) -> str:
+    return model.rsplit("/", 1)[-1].split("-", 1)[0].lower()
+
+
 def cmd_log_review(args: argparse.Namespace) -> int:
+    family = model_family(args.author)
+    quota_errors = {}
+    if family == model_family(args.reviewer):
+        quota_errors = {p: text.strip() for p, _, text in (e.partition("=") for e in args.quota_error)}
+        missing = [p for f, providers in FAMILY_PROVIDERS.items() if f != family
+                   for p in providers if not QUOTA_ERROR_RE.search(quota_errors.get(p, ""))]
+        if missing:
+            print(f"Author and reviewer are both {family}. A same-family review counts only when other quota is out. "
+                  f"Pass --quota-error PROVIDER=\"<exact quota error>\" for: {', '.join(missing)}. "
+                  "No error means quota is left: run the cross-family review.", file=sys.stderr)
+            return 2
     repo = Path(args.repo).expanduser().resolve()
     reasons = [r.strip() for r in args.reject]
     if len(args.fix_commit) + len(reasons) != args.raised or not all(reasons):
@@ -505,9 +523,9 @@ def cmd_log_review(args: argparse.Namespace) -> int:
         commits.append(proc.stdout.strip())
     return append_benchmark({
         "kind": "review", "repo": repo_display_name(repo),
-        "reviewer": args.reviewer, "cold_read": args.cold_read,
+        "author": args.author, "reviewer": args.reviewer, "cold_read": args.cold_read,
         "blockers_raised": args.raised, "blockers_actionable": len(commits),
-        "fix_commits": commits, "rejections": reasons,
+        "fix_commits": commits, "rejections": reasons, "quota_errors": quota_errors,
         "exp": os.environ.get("AGENT_EXPERIMENT_TAG"),
     })
 
@@ -532,11 +550,12 @@ def summarize_reviews(rows: list[dict]) -> dict:
         if not (isinstance(reviewer, str) and reviewer and r.get("cold_read") in ("match", "drift")
                 and type(raised) is int and type(fixed) is int and 0 <= fixed <= raised):
             continue
-        stats = reviews.setdefault(reviewer, {"runs": 0, "drift": 0, "raised": 0, "fixed": 0, "unproven": 0})
+        stats = reviews.setdefault(reviewer, {"runs": 0, "drift": 0, "raised": 0, "fixed": 0, "unproven": 0, "same_family": 0})
         stats["runs"] += 1
         stats["drift"] += r["cold_read"] == "drift"
         stats["raised"] += raised
         stats["fixed"] += fixed
+        stats["same_family"] += model_family(r.get("author") or "") == model_family(reviewer)
         stats["unproven"] += 0 if "fix_commits" in r else fixed  # rows from before --fix-commit
     for s in reviews.values():
         s["actionable_pct"] = round(100 * s["fixed"] / s["raised"], 1) if s["raised"] else None
@@ -628,7 +647,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         if s["unproven"]:
             fixed += f" ({s['unproven']} self-reported, no fix commit)"
         label = "review" if s["runs"] == 1 else "reviews"
-        print(f"- {reviewer}: {s['runs']} {label} | blockers fixed/raised: {fixed} | Cold Read drift: {s['drift']}/{s['runs']}")
+        print(f"- {reviewer}: {s['runs']} {label} | blockers fixed/raised: {fixed} | Cold Read drift: {s['drift']}/{s['runs']} | same-family: {s['same_family']}")
 
     if benches:
         print("\n## Pipeline Benchmarks")
@@ -938,7 +957,10 @@ def main() -> int:
 
     p_review = sub.add_parser("log-review", help="Record one completed review and Cold Read")
     p_review.add_argument("--repo", default=".", help="Git repo root")
+    p_review.add_argument("--author", required=True, help="Model that wrote the change")
     p_review.add_argument("--reviewer", required=True)
+    p_review.add_argument("--quota-error", action="append", default=[], metavar="PROVIDER=ERROR",
+                          help="Exact quota error from this review round. Required per other-family provider when author and reviewer share a family")
     p_review.add_argument("--cold-read", choices=("match", "drift"), required=True)
     p_review.add_argument("--raised", type=int, required=True)
     p_review.add_argument("--fix-commit", action="append", default=[], metavar="SHA", help="Commit that fixed one blocker. Repeatable")

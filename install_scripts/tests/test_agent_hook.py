@@ -111,7 +111,7 @@ class AgentHookAndMetricsTests(unittest.TestCase):
         repo = self.dir / "reviewed"
         self.init_repo(repo)
         self.git(repo, "commit", "--no-verify", "--allow-empty", "-q", "-m", "fix")
-        args = ("log-review", "--repo", str(repo), "--reviewer", "claude-opus-5-5")
+        args = ("log-review", "--repo", str(repo), "--author", "gpt-6.3-astra", "--reviewer", "claude-opus-5-5")
         self.metrics("log-bench", "--json", json.dumps({"repo": repo.name, "kind": "review"}))
         # Every raised blocker needs a real fix commit or a written rejection.
         for evidence in (["--raised", "0", "--fix-commit", "HEAD"], ["--raised", "1"],
@@ -128,7 +128,7 @@ class AgentHookAndMetricsTests(unittest.TestCase):
         self.assertIn("1 review |", text)
         self.metrics(*args, "--cold-read", "drift", "--raised", "2", "--fix-commit", "HEAD", "--reject", "input is validated upstream")
         summary = json.loads(self.metrics(*report))["reviews"]["claude-opus-5-5"]
-        self.assertEqual(summary, {"runs": 2, "drift": 1, "raised": 2, "fixed": 1, "unproven": 0, "actionable_pct": 50.0})
+        self.assertEqual(summary, {"runs": 2, "drift": 1, "raised": 2, "fixed": 1, "unproven": 0, "same_family": 0, "actionable_pct": 50.0})
         self.metrics(*args, "--cold-read", "match", "--raised", "1", "--reject", "no trigger")
         self.assertIn("33.3% (1/3) (below 40%)", self.metrics(*report[:-1]))
         self.assertNotIn("self-reported", self.metrics(*report[:-1]))
@@ -136,6 +136,22 @@ class AgentHookAndMetricsTests(unittest.TestCase):
                    "blockers_raised": 1, "blockers_actionable": 1}
         self.metrics("log-bench", "--json", json.dumps(old_row))
         self.assertIn("(1 self-reported, no fix commit)", self.metrics(*report[:-1]))
+
+    def test_same_family_review_needs_every_other_provider_quota_error(self):
+        repo = self.dir / "quota"
+        self.init_repo(repo)
+        log = ("log-review", "--repo", str(repo), "--cold-read", "match", "--raised", "0", "--author", "claude-opus-5-6")
+        codex = ("--quota-error", "codex=You've hit your usage limit. Try again at 3:43 PM.")
+        for proof in ((), codex, (*codex, "--quota-error", "opencode="), (*codex, "--quota-error", "opencode=stalled")):
+            with self.subTest(proof=proof):
+                self.metrics(*log, "--reviewer", "claude-opus-5-5", *proof, expected=2)
+        self.metrics(*log, "--reviewer", "claude-opus-5-5", *codex, "--quota-error", "opencode=Usage limit reached")
+        self.metrics(*log, "--reviewer", "openai/gpt-6.3-astra")
+        self.metrics("log-review", "--repo", str(repo), "--cold-read", "match", "--raised", "0", "--author", "gpt-6.3-astra",
+                     "--reviewer", "openai/gpt-6.3-astra", "--quota-error", "claudeAgent=5-hour limit reached")
+        reviews = json.loads(self.metrics("report", "--repo-name", repo.name, "--json"))["reviews"]
+        self.assertEqual({m: (s["runs"], s["same_family"]) for m, s in reviews.items()},
+                         {"claude-opus-5-5": (1, 1), "openai/gpt-6.3-astra": (2, 1)})
 
     def test_report_reads_remote_default_branch_not_stale_checkout(self):
         remote, local = self.dir / "remote", self.dir / "local"
@@ -480,7 +496,7 @@ console.log(JSON.stringify({{ denied, grepOut: evGrep.result.content, editOut: e
         self.assertEqual(res["removed_test_assertions"], 0)
         self.assertEqual((res["files"], res["total_loc"]), (1, 1))
         self.assertEqual(res["repo"], "apple")
-        self.metrics("log-review", "--repo", str(worktree), "--reviewer", "gpt-6.3-astra",
+        self.metrics("log-review", "--repo", str(worktree), "--author", "claude-opus-5-5", "--reviewer", "gpt-6.3-astra",
                      "--cold-read", "match", "--raised", "1", "--fix-commit", "HEAD")
         self.assertEqual(json.loads(self.metrics("report", "--repo", str(worktree), "--json"))["reviews"]["gpt-6.3-astra"]["runs"], 1)
 
