@@ -212,6 +212,11 @@ install_lua_lsp
         active = json.loads(proc.stdout)
         self.assertEqual([s["extensions"] for s in active["servers"]], [["ok"]])
 
+        # Another PATH with the same servers must use the same file.
+        env["PATH"] += f":{self.dir}"
+        subprocess.run([str(ROOT / "scripts/cclsp-mcp")], env=env, capture_output=True, check=True, timeout=10)
+        self.assertEqual(len(list((self.dir / "cache/cclsp").glob("active-*.json"))), 1)
+
     def test_cclsp_mcp_gives_kotlin_one_index_per_project(self):
         self.write_stub("kotlin-lsp", "#!/bin/sh\nexit 0\n")
         self.write_stub("cclsp", '#!/bin/sh\ncat "$CCLSP_CONFIG_PATH"\n')
