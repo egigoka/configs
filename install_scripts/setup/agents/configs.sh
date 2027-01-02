@@ -92,6 +92,7 @@ setup_agent_configs() {
   install_link "$CONFIGS_DIR/scripts/agent-hook.py" "$HOME/.local/bin/agent-hook"
   install_link "$CONFIGS_DIR/scripts/agent-metrics.py" "$HOME/.local/bin/agent-metrics"
   install_link "$CONFIGS_DIR/scripts/agent-pre-push.py" "$HOME/.local/bin/agent-pre-push"
+  install_link "$CONFIGS_DIR/scripts/secret-scan.sh" "$HOME/.local/bin/secret-scan"
   install_link "$CONFIGS_DIR/scripts/cclsp-mcp" "$HOME/.local/bin/cclsp-mcp"
   install_link "$CONFIGS_DIR/cclsp/cclsp.json" "$HOME/.config/cclsp/cclsp.json"
 

@@ -6,5 +6,5 @@ if [ -x "$HOME/.local/bin/agent-pre-push" ]; then
 fi
 
 if command -v ggshield >/dev/null 2>&1; then
-  ggshield secret scan pre-push "$@"
+  scripts/secret-scan.sh pre-push "$@"
 fi

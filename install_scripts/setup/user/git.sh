@@ -6,4 +6,13 @@ configure_git_defaults() {
   git config --global pull.rebase true
   git -C "$CONFIGS_DIR" config core.hooksPath hooks
   git -C "$CONFIGS_DIR" config filter.codex-projects.clean hooks/filter-codex-projects
+
+  # Global hooks from `ggshield install -m global`: scan through secret-scan, which has the gitleaks fallback.
+  local hooks_dir hook
+  hooks_dir=$(git config --global core.hooksPath || true)
+  if [[ "$hooks_dir" == */ggshield/git-hooks ]]; then
+    for hook in "$hooks_dir/pre-commit" "$hooks_dir/pre-push"; do
+      [ ! -f "$hook" ] || perl -pi -e 's|^ggshield secret scan |"\$HOME/.local/bin/secret-scan" |' "$hook"
+    done
+  fi
 }
