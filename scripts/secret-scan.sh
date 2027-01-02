@@ -34,7 +34,9 @@ else
   fi
   pushed=$(awk '$2 ~ /[^0]/ { print $2 }' <<<"$refs") # A deleted ref has only zeros.
   [ -z "$pushed" ] && exit 0
-  commits=$({ printf '%s\n' "$pushed"; awk '$2 == "commit" { print "^" $1 }' <<<"$known"; } | git rev-list --stdin)
+  # Git pushes the real history, so ignore `git replace` and grafts.
+  commits=$({ printf '%s\n' "$pushed"; awk '$2 == "commit" { print "^" $1 }' <<<"$known"; } |
+    GIT_GRAFT_FILE=/dev/null git --no-replace-objects rev-list --stdin)
 fi || { echo "secret-scan: Cannot list the commits. Nothing was scanned." >&2; exit 1; }
 
 # gitleaks reads the output of `git log`, and git settings or attributes can hide changes from that output.
@@ -43,10 +45,11 @@ clean=$(mktemp -d) || exit 1
 trap 'rm -rf "$clean"' EXIT
 objects=$(cd "$(git rev-parse --git-path objects)" && pwd) || exit 1
 shallow=$(git rev-parse --git-path shallow)
+format=$(git rev-parse --show-object-format)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
 # shellcheck disable=SC2046 # One variable name per word
 unset $(git rev-parse --local-env-vars)
-git init -q --bare -b main "$clean" && git -C "$clean" config core.attributesFile /dev/null || exit 1
+git init -q --bare -b main --object-format="$format" "$clean" && git -C "$clean" config core.attributesFile /dev/null || exit 1
 [ ! -f "$shallow" ] || cp "$shallow" "$clean/shallow" || exit 1
 [ ! -f .gitleaks.toml ] || export GITLEAKS_CONFIG="${GITLEAKS_CONFIG:-$PWD/.gitleaks.toml}"
 

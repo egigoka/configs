@@ -145,6 +145,30 @@ class SecretScanTests(unittest.TestCase):
         self.git("config", "receive.shallowUpdate", "true", cwd=self.dir / "other.git")
         self.git("push", "-q", str(self.dir / "other.git"), "main", cwd=self.dir / "shallow")
 
+    def test_rewritten_history_does_not_hide_commits(self):
+        self.commit("clean\n")
+        self.commit(f"token = {FAKE_SECRET}\n", "--no-verify")
+        self.commit("clean again\n")
+        head, first = self.git("rev-parse", "HEAD", "HEAD~2", out=True).split()
+        self.git("replace", "--graft", head, first)
+        self.assertIn("github-pat", self.git("push", "-q", "origin", "main", ok=False))
+        self.git("replace", "-d", head)
+        (self.repo / ".git/info/grafts").write_text(f"{head} {first}\n")
+        self.assertIn("github-pat", self.git("push", "-q", "origin", "main", ok=False))
+
+    def test_sha256_repository(self):
+        shutil.copytree(self.repo / ".git/hooks", self.dir / "hooks")
+        for name, args in (("repo", ["-b", "main"]), ("remote.git", ["--bare"])):
+            shutil.rmtree(self.dir / name)
+            self.git("init", "-q", "--object-format=sha256", *args, name, cwd=self.dir)
+        shutil.copytree(self.dir / "hooks", self.repo / ".git/hooks", dirs_exist_ok=True)
+        self.git("remote", "add", "origin", str(self.dir / "remote.git"))
+        self.commit("clean\n")
+        self.git("push", "-q", "origin", "main")
+        self.assertIn("github-pat", self.commit(f"token = {FAKE_SECRET}\n", ok=False))
+        self.commit(f"token = {FAKE_SECRET}\n", "--no-verify")
+        self.assertIn("github-pat", self.git("push", "-q", "origin", "main", ok=False))
+
     def test_ggshield_result_wins_when_it_can_scan(self):
         self.ggshield("echo 'found a secret' >&2; exit 1")
         self.assertIn("found a secret", self.commit("clean\n", ok=False))
