@@ -90,7 +90,11 @@ install_gopls_lsp() {
 }
 
 install_rust_analyzer_lsp() {
-  if have_bin rust-analyzer || [ -x "$HOME/.local/bin/rust-analyzer" ]; then
+  if rust-analyzer --version >/dev/null 2>&1 || [ -x "$HOME/.local/bin/rust-analyzer" ]; then
+    return 0
+  fi
+  # rustup has a rust-analyzer command that fails until the component is installed.
+  if have_bin rust-analyzer && have_bin rustup && rustup component add rust-analyzer; then
     return 0
   fi
   if is_alpine; then

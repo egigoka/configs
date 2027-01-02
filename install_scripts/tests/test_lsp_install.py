@@ -239,6 +239,16 @@ install_lua_lsp
         self.assertEqual(one, index_dir("one"))
         self.assertNotEqual(one, index_dir("two"))
 
+    def test_rustup_proxy_without_the_component_gets_it(self):
+        self.write_stub("rust-analyzer", "#!/bin/sh\necho 'error: Unknown binary' >&2\nexit 1\n")
+        self.write_stub("rustup")
+        proc = subprocess.run(
+            ["/bin/bash", "-c", f'source "{INSTALLER}" "{ROOT}"\ninstall_rust_analyzer_lsp\n'],
+            env=self.env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.trace.read_text().splitlines(), [f"{self.bin}/rustup component add rust-analyzer"])
+
     def test_alpine_uses_native_packages_for_clangd_rust_analyzer_and_lua(self):
         env = dict(self.env, SETUP_OS="Linux", ID="alpine")
         proc = subprocess.run(
