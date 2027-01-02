@@ -46,10 +46,9 @@ trap 'rm -rf "$clean"' EXIT
 objects=$(cd "$(git rev-parse --git-path objects)" && pwd) || exit 1
 shallow=$(git rev-parse --git-path shallow)
 format=$(git rev-parse --show-object-format)
+unset "${!GIT_@}" # Every variable that starts with GIT_
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
-# shellcheck disable=SC2046 # One variable name per word
-unset $(git rev-parse --local-env-vars)
-git init -q --bare -b main --object-format="$format" "$clean" && git -C "$clean" config core.attributesFile /dev/null || exit 1
+git init -q --bare --template= -b main --object-format="$format" "$clean" && git -C "$clean" config core.attributesFile /dev/null || exit 1
 [ ! -f "$shallow" ] || cp "$shallow" "$clean/shallow" || exit 1
 [ ! -f .gitleaks.toml ] || export GITLEAKS_CONFIG="${GITLEAKS_CONFIG:-$PWD/.gitleaks.toml}"
 

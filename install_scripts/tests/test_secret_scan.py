@@ -116,6 +116,22 @@ class SecretScanTests(unittest.TestCase):
                 self.git("commit", "-q", "-m", "change", "--no-verify")
                 self.assertIn("github-pat", self.git(*args, "push", "-q", "origin", f"new{i}", ok=False))
 
+    def test_git_environment_does_not_hide_secrets(self):
+        (self.dir / "template/info").mkdir(parents=True)
+        (self.dir / "template/info/attributes").write_text("* binary\n")
+        (self.repo / ".gitattributes").write_text("* binary\n")
+        self.git("add", ".gitattributes")
+        tree = self.git("write-tree", out=True).strip()
+        self.git("rm", "-q", "-f", ".gitattributes")
+        clean_env = self.env
+        for name, value in (("GIT_TEMPLATE_DIR", str(self.dir / "template")), ("GIT_ATTR_SOURCE", tree)):
+            with self.subTest(name=name):
+                self.env = {**clean_env, name: value}
+                self.git("checkout", "-q", "--orphan", name)
+                self.assertIn("github-pat", self.commit(f"token = {FAKE_SECRET}\n", ok=False))
+                self.commit(f"token = {FAKE_SECRET}\n", "--no-verify")
+                self.assertIn("github-pat", self.git("push", "-q", "origin", name, ok=False))
+
     def test_repository_gitleaks_config_is_used(self):
         (self.repo / ".gitleaks.toml").write_text("[extend]\nuseDefault = true\n[allowlist]\npaths = ['file.txt']\n")
         self.commit(f"token = {FAKE_SECRET}\n")
