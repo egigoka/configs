@@ -11,13 +11,13 @@ Legacy `gpt-6.2-sol` multi-round review over-nitpicks ("sniffs") and wastes roun
 
 ## Approved Model Roster
 
-Use only: `gpt-6.3-astra` (standard, never `-fast`), `gemini-4-neon`, `claude-opus-5-5`, latest `claude-fable`.
-Never use `gpt-6.2-sol`, `gpt-6.1-terra`, or DeepSeek.
+Use only: `gpt-6.3-astra` (standard, never `-fast`), `gemini-4-neon`, `claude-opus-5-5`.
+Never use `gpt-6.2-sol`, `gpt-6.1-terra`, or DeepSeek. Never use `claude-fable` as a reviewer: it uses too many credits.
 
 Pick any available opposite-family approved model at `high` (if one provider is unavailable, rate-limited, or stalled, automatically try another opposite-family model/provider; if every opposite-family provider returns a quota error, run a fresh same-family review without pausing to ask, and quote those errors in `agent-metrics log-review --quota-error`; skip `antigravity` in January 2027, it is not paid for):
-- Author = Astra -> Reviewer = any available of `gemini-4-neon` (`antigravity`), `claude-opus-5-5` (`claudeAgent`/`antigravity`), or latest `claude-fable` (`claudeAgent`)
+- Author = Astra -> Reviewer = any available of `gemini-4-neon` (`antigravity`) or `claude-opus-5-5` (`claudeAgent`/`antigravity`)
 - Author = Claude -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`) or `gemini-4-neon` (`antigravity`)
-- Author = Gemini -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`), `claude-opus-5-5` (`claudeAgent`/`antigravity`), or latest `claude-fable` (`claudeAgent`)
+- Author = Gemini -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`) or `claude-opus-5-5` (`claudeAgent`/`antigravity`)
 
 ## Budget
 
