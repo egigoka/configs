@@ -25,6 +25,7 @@ rm -rf "$staged"
 cp -R "$tmp/SwiftUI-Agent-Skill/skills/swiftui-expert-skill" "$staged"
 cp "$tmp/SwiftUI-Agent-Skill/LICENSE" "$staged/LICENSE"
 [ -f "$staged/SKILL.md" ]
+bash "$CONFIGS_DIR/install_scripts/keep_skill_description.sh" "$dst/SKILL.md" "$staged/SKILL.md"
 
 rm -rf "$dst"
 mv "$staged" "$dst"

@@ -227,10 +227,22 @@ def prepare_skill(
     return destination
 
 
-def atomic_install(source: Path, destination: Path) -> bool:
+def has_local_edits(directory: Path) -> bool:
+    """Tell whether an installed skill differs from what this script installed."""
+    files = [directory / name for name in ("SKILL.md", "LICENSE", "UPSTREAM")]
+    if not all(path.is_file() and path.stat().st_size for path in files):
+        return False
+    upstream = (directory / "UPSTREAM").read_text(encoding="utf-8")
+    installed = re.search(r"(?m)^installed_content_sha256: (\w+)$", upstream)
+    return bool(installed) and tree_hash(directory, exclude={"UPSTREAM"}) != installed.group(1)
+
+
+def atomic_install(source: Path, destination: Path) -> str:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.is_dir() and tree_hash(source) == tree_hash(destination):
-        return False
+        return "current"
+    if has_local_edits(destination):
+        return "kept local edits"
     staged = Path(tempfile.mkdtemp(prefix=f".{destination.name}.new.", dir=destination.parent))
     backup: Path | None = None
     try:
@@ -244,7 +256,7 @@ def atomic_install(source: Path, destination: Path) -> bool:
                 shutil.rmtree(backup)
             else:
                 backup.unlink(missing_ok=True)
-        return True
+        return "updated"
     except Exception:
         if not destination.exists() and backup is not None and backup.exists():
             os.replace(backup, destination)
@@ -318,8 +330,7 @@ def main() -> None:
         ]
         for root in roots:
             for name, source in prepared.items():
-                changed = atomic_install(source, root / name)
-                status = "updated" if changed else "current"
+                status = atomic_install(source, root / name)
                 print(f"{name}: {status} -> {root / name}")
 
 

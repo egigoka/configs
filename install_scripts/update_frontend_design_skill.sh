@@ -30,7 +30,9 @@ if [ -z "$src" ]; then
 fi
 
 mkdir -p "$dst"
-cp -f "$src/SKILL.md" "$dst/SKILL.md"
+cp -f "$src/SKILL.md" "$dst/SKILL.md.update"
+bash "$CONFIGS_DIR/install_scripts/keep_skill_description.sh" "$dst/SKILL.md" "$dst/SKILL.md.update"
+mv -f "$dst/SKILL.md.update" "$dst/SKILL.md"
 if [ -f "$src/LICENSE.txt" ]; then
   cp -f "$src/LICENSE.txt" "$dst/LICENSE.txt"
 fi
