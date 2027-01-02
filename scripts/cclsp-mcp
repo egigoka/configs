@@ -49,11 +49,13 @@ for s in data.get("servers", []):
             index = os.path.join(dst_dir, "kotlin", project)
             s["initializationOptions"] = {"indexDir": index, **(s.get("initializationOptions") or {})}
         servers.append(s)
-key = hashlib.sha256(f"{src}\0{os.environ.get('PATH', '')}\0{cwd}".encode("utf-8")).hexdigest()[:12]
+config = json.dumps({"servers": servers}, indent=2)
+# Name the file after its content. PATH differs in almost every session, so a name from PATH adds a file each time.
+key = hashlib.sha256(config.encode("utf-8")).hexdigest()[:12]
 dst = os.path.join(dst_dir, f"active-{key}.json")
 tmp = f"{dst}.{os.getpid()}.tmp"
 with open(tmp, "w", encoding="utf-8") as handle:
-    json.dump({"servers": servers}, handle, indent=2)
+    handle.write(config)
 os.replace(tmp, dst)
 print(dst)
 PY
