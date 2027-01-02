@@ -1,7 +1,7 @@
 repository: https://github.com/mattpocock/skills.git
-commit: 4ae2317ddb22b046e26455e4f9c9b3aaaf62212d
+commit: 558baad362af1352fb24c7998d758ba15ed8d581
 path: skills/productivity/writing-for-agents
 source_tree_sha256: 734e0f5ad823a7583b6a29c98c03c40880832815675f9f014278b88f2163c7ec
 installed_content_sha256: d318b4c9a58906ef21b87de764fabbde06548fb27551279a57a29c351b4976bd
-porter_sha256: 64009283adaada7d01a1a7bc6b9735a8b55dcb5658f50fd80fb41177f190e5b0
+porter_sha256: 30ccc536b1f210e85f4693ddf6cd81e4b1166a4c6fddb82fa3dfa9fbceca665d
 local_transforms: move-SKILL-MECHANICS.md-to-references/SKILL-MECHANICS.md
