@@ -64,14 +64,42 @@ class SecretScanTests(unittest.TestCase):
     def test_scan_that_cannot_run_blocks(self):
         self.commit("clean\n")
         ref = "refs/heads/main " + "1" * 40 + " refs/heads/main " + "0" * 40 + "\n"
-        proc = subprocess.run([SCRIPT, "pre-push", "origin", "url"], input=ref, cwd=self.repo, env=self.env, text=True, capture_output=True)
-        self.assertNotEqual(proc.returncode, 0, proc.stderr)
+        for url, error in ((str(self.dir / "remote.git"), "bad object"), (str(self.dir / "missing.git"), "Cannot read the refs")):
+            proc = subprocess.run([SCRIPT, "pre-push", "origin", url], input=ref, cwd=self.repo, env=self.env, text=True, capture_output=True)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn(error, proc.stderr)
         (self.bin / "git").symlink_to(shutil.which("git"))
         env = {**self.env, "PATH": f"{self.bin}:/usr/bin:/bin"}
         if not shutil.which("gitleaks", path=env["PATH"]):
             proc = subprocess.run([SCRIPT, "pre-commit"], cwd=self.repo, env=env, text=True, capture_output=True)
             self.assertEqual(proc.returncode, 1)
             self.assertIn("gitleaks is not installed", proc.stderr)
+
+    def test_secret_in_merge_commit_blocks(self):
+        self.commit("clean\n")
+        self.git("checkout", "-q", "-b", "side")
+        self.git("commit", "-q", "--allow-empty", "-m", "side")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-commit", "side")
+        self.commit(f"token = {FAKE_SECRET}\n", "--no-verify")
+        self.assertIn("github-pat", self.git("push", "-q", "origin", "main", ok=False))
+
+    def test_stale_tracking_ref_does_not_hide_commits(self):
+        self.commit("clean\n")
+        self.git("push", "-q", "origin", "main")
+        self.commit(f"token = {FAKE_SECRET}\n", "--no-verify")
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        self.git("update-ref", "refs/heads/main", "main~1", cwd=self.dir / "remote.git")  # Rewound by another clone
+        self.commit("clean again\n")
+        self.assertIn("github-pat", self.git("push", "-q", "origin", "main", ok=False))
+
+    def test_git_settings_do_not_hide_commits(self):
+        self.commit(f"token = {FAKE_SECRET}\n", "--no-verify")
+        for key, value in (("diff.algorithm", "invalid"), ("color.ui", "always"), ("color.diff", "always")):
+            with self.subTest(key):
+                self.git("config", key, value)
+                self.git("push", "-q", "origin", "main", ok=False)
+                self.git("config", "--unset", key)
 
     def test_ggshield_result_wins_when_it_can_scan(self):
         self.ggshield("echo 'found a secret' >&2; exit 1")
