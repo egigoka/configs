@@ -3,6 +3,9 @@
 # Usage: secret-scan.sh pre-commit|pre-push [git hook arguments]
 set -uo pipefail
 
+# Cron jobs and services start git with a short PATH.
+PATH="$PATH:$HOME/.local/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/bin"
+
 hook=$1
 shift
 refs=""

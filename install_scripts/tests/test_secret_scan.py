@@ -73,11 +73,20 @@ class SecretScanTests(unittest.TestCase):
         (self.repo / ".git/objects" / blob[:2] / blob[2:]).unlink()
         self.assertIn("unable to read", self.git("push", "-q", "origin", "main", ok=False))
         (self.bin / "git").symlink_to(shutil.which("git"))
-        env = {**self.env, "PATH": f"{self.bin}:/usr/bin:/bin"}
+        env = {**self.env, "PATH": f"{self.bin}:/usr/bin:/bin", "HOMEBREW_PREFIX": str(self.dir)}
         if not shutil.which("gitleaks", path=env["PATH"]):
             proc = subprocess.run([SCRIPT, "pre-commit"], cwd=self.repo, env=env, text=True, capture_output=True)
             self.assertEqual(proc.returncode, 1)
             self.assertIn("gitleaks is not installed", proc.stderr)
+
+    def test_finds_the_scanners_when_path_is_minimal(self):
+        local = self.dir / ".local/bin"
+        local.mkdir(parents=True)
+        (self.bin / "ggshield").rename(local / "ggshield")
+        (local / "gitleaks").symlink_to(shutil.which("gitleaks"))
+        (self.bin / "git").symlink_to(shutil.which("git"))
+        self.env["PATH"] = f"{self.bin}:/usr/bin:/bin"
+        self.assertIn("Scanning with gitleaks", self.commit("clean\n"))
 
     def test_secret_in_merge_commit_blocks(self):
         self.commit("clean\n")
