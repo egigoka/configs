@@ -10,6 +10,7 @@ configure_git_defaults() {
   # Global hooks from `ggshield install -m global`: scan through secret-scan, which has the gitleaks fallback.
   local hooks_dir hook
   install_link "$CONFIGS_DIR/scripts/secret-scan.sh" "$HOME/.local/bin/secret-scan" || return
+  [ -x "$HOME/.local/bin/secret-scan" ] || { echo "$HOME/.local/bin/secret-scan is not executable." >&2; return 1; }
   hooks_dir=$(git config --global core.hooksPath || true)
   if [[ "$hooks_dir" == */ggshield/git-hooks ]]; then
     for hook in "$hooks_dir/pre-commit" "$hooks_dir/pre-push"; do

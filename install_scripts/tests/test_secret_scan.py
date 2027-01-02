@@ -217,6 +217,9 @@ ggshield secret scan pre-push "$@"
         configure()
         self.assertEqual((hooks / "pre-push").read_text(), before)
         link.parent.parent.unlink()
+        configure()  # The script is not executable, so the hooks must stay as they are.
+        self.assertEqual((hooks / "pre-push").read_text(), before)
+        script.chmod(0o755)
         configure()
         self.assertEqual((hooks / "pre-push").read_text(), after)
         self.assertTrue(link.samefile(script))
