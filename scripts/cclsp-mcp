@@ -36,13 +36,20 @@ if [ -n "${CCLSP_CONFIG_PATH:-}" ] && [ -f "$CCLSP_CONFIG_PATH" ] && command -v 
 import hashlib, json, os, shutil, sys
 src, dst_dir = sys.argv[1], sys.argv[2]
 data = json.load(open(src, encoding="utf-8"))
+cwd = os.getcwd()
 servers = []
 for s in data.get("servers", []):
     cmd = s.get("command") or []
     exe = cmd[0] if isinstance(cmd, list) and cmd else ""
     if exe and (shutil.which(exe) or (os.sep in exe and os.access(exe, os.X_OK))):
+        # Two Kotlin servers cannot share one index database, and the harness can
+        # run its own for this project. indexDir is used as is, so name the project.
+        if os.path.basename(exe) == "kotlin-lsp":
+            project = hashlib.sha256(cwd.encode("utf-8")).hexdigest()[:12]
+            index = os.path.join(dst_dir, "kotlin", project)
+            s["initializationOptions"] = {"indexDir": index, **(s.get("initializationOptions") or {})}
         servers.append(s)
-key = hashlib.sha256(f"{src}\0{os.environ.get('PATH', '')}".encode("utf-8")).hexdigest()[:12]
+key = hashlib.sha256(f"{src}\0{os.environ.get('PATH', '')}\0{cwd}".encode("utf-8")).hexdigest()[:12]
 dst = os.path.join(dst_dir, f"active-{key}.json")
 tmp = f"{dst}.{os.getpid()}.tmp"
 with open(tmp, "w", encoding="utf-8") as handle:

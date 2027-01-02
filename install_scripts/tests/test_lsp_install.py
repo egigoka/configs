@@ -59,7 +59,7 @@ main
         self.assertEqual(proc.returncode, 0, proc.stderr)
         lines = self.trace.read_text().splitlines()
         self.assertEqual(lines, [
-            "npm cclsp typescript typescript-language-server pyright bash-language-server fish-lsp",
+            "npm cclsp typescript@6 typescript-language-server pyright bash-language-server fish-lsp",
             "claude plugin install kotlin-lsp@claude-plugins-official",
             "claude plugin install lua-lsp@claude-plugins-official",
         ])
@@ -83,7 +83,7 @@ main
         )
         self.assertEqual(proc2.returncode, 0, proc2.stderr)
         self.assertEqual(self.trace.read_text().splitlines(), [
-            "npm cclsp typescript typescript-language-server pyright bash-language-server fish-lsp",
+            "npm cclsp typescript@6 typescript-language-server pyright bash-language-server fish-lsp",
         ])
 
     def test_kotlin_installer_supports_linux_tarball(self):
@@ -109,6 +109,34 @@ install_kotlin_lsp
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = subprocess.run([str(self.home / ".local/bin/kotlin-lsp")], text=True, capture_output=True, check=True)
         self.assertEqual(out.stdout.strip(), "271.4960.0")
+
+    def test_kotlin_link_becomes_wrapper_that_finds_android_sdk(self):
+        server = self.home / ".local/share/kotlin-lsp/bin/intellij-server"
+        server.parent.mkdir(parents=True)
+        server.write_text('#!/bin/sh\necho "${ANDROID_HOME:-none} $*"\n')
+        server.chmod(0o755)
+        command = self.home / ".local/bin/kotlin-lsp"
+        command.parent.mkdir(parents=True)
+        command.symlink_to(server)
+        proc = subprocess.run(
+            ["/bin/bash", "-c", f'source "{INSTALLER}" "{ROOT}"\ninstall_kotlin_lsp\n'],
+            env=self.env, text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(command.is_symlink())
+
+        env = {k: v for k, v in self.env.items() if k not in ("ANDROID_HOME", "ANDROID_SDK_ROOT")}
+
+        def run(**extra):
+            return subprocess.run([str(command), "--stdio"], env=dict(env, **extra),
+                                  text=True, capture_output=True, check=True).stdout.strip()
+
+        self.assertEqual(run(), "none --stdio")
+        sdk = self.home / "Library/Android/sdk"
+        sdk.mkdir(parents=True)
+        self.assertEqual(run(), f"{sdk} --stdio")
+        self.assertEqual(run(ANDROID_HOME="/custom"), "/custom --stdio")
+        self.assertEqual(run(ANDROID_SDK_ROOT="/custom"), "none --stdio")
 
     def test_bsl_installer_downloads_jar_and_writes_wrapper(self):
         fake_jar = self.dir / "fake-bsl.jar"
@@ -183,6 +211,28 @@ install_lua_lsp
         self.assertEqual(proc.returncode, 0, proc.stderr)
         active = json.loads(proc.stdout)
         self.assertEqual([s["extensions"] for s in active["servers"]], [["ok"]])
+
+    def test_cclsp_mcp_gives_kotlin_one_index_per_project(self):
+        self.write_stub("kotlin-lsp", "#!/bin/sh\nexit 0\n")
+        self.write_stub("cclsp", '#!/bin/sh\ncat "$CCLSP_CONFIG_PATH"\n')
+        cfg = self.dir / "cclsp.json"
+        cfg.write_text(json.dumps({"servers": [
+            {"extensions": ["kt"], "command": ["kotlin-lsp", "--stdio"], "rootDir": "."},
+        ]}))
+        env = dict(self.env, CCLSP_CONFIG_PATH=str(cfg), XDG_CACHE_HOME=str(self.dir / "cache"))
+
+        def index_dir(name):
+            project = self.dir / name
+            project.mkdir(exist_ok=True)
+            proc = subprocess.run([str(ROOT / "scripts/cclsp-mcp")], cwd=project, env=env,
+                                  text=True, capture_output=True, timeout=10)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)["servers"][0]["initializationOptions"]["indexDir"]
+
+        one = index_dir("one")
+        self.assertTrue(one.startswith(str(self.dir / "cache/cclsp/kotlin")), one)
+        self.assertEqual(one, index_dir("one"))
+        self.assertNotEqual(one, index_dir("two"))
 
     def test_alpine_uses_native_packages_for_clangd_rust_analyzer_and_lua(self):
         env = dict(self.env, SETUP_OS="Linux", ID="alpine")

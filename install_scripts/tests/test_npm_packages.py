@@ -29,7 +29,7 @@ class NpmPackageTests(unittest.TestCase):
 echo "$*" >>"$TEST_TRACE"
 case "$1" in
   root) [ "${TEST_ROOT_FAIL:-0}" = 0 ] || exit 1; echo "$TEST_ROOT" ;;
-  view) [ "${TEST_VIEW_FAIL:-0}" = 0 ] || exit 1; echo 2.0.0 ;;
+  view) [ "${TEST_VIEW_FAIL:-0}" = 0 ] || exit 1; echo "${TEST_VIEW:-2.0.0}" ;;
   install) exit "${TEST_INSTALL_FAIL:-0}" ;;
   *) exit 99 ;;
 esac
@@ -76,6 +76,14 @@ esac
         self.install_fixture("old", version="1.0.0")
         self.assert_success(self.run_helper("@scope/tool", "old", "missing"))
         self.assertEqual(self.installs(), ["install --global old@latest missing@latest"])
+
+    def test_version_range_follows_newest_matching_release(self):
+        self.install_fixture(version="1.0.2")
+        self.environment["TEST_VIEW"] = "@scope/tool@1.0.1 '1.0.1'\n@scope/tool@1.0.2 '1.0.2'"
+        result = self.run_helper("@scope/tool@1", "missing@1")
+        self.assert_success(result)
+        self.assertIn("view @scope/tool@1 version", self.trace.read_text())
+        self.assertEqual(self.installs(), ["install --global missing@1"])
 
     def test_missing_command_target_or_execute_permission_reinstalls(self):
         package = self.install_fixture()
