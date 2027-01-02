@@ -45,7 +45,7 @@ try:
     tag = next(item["tag_name"] for item in releases
                if isinstance(item, dict) and isinstance(item.get("tag_name"), str)
                and item["tag_name"].startswith(prefix))
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", tag):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*(/[A-Za-z0-9][A-Za-z0-9._+-]*)*", tag):
         raise ValueError("invalid release tag")
 except (ValueError, StopIteration):
     sys.exit(f"Could not resolve release tag for {repository}: invalid or missing release metadata")

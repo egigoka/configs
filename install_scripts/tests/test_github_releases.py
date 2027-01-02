@@ -61,6 +61,12 @@ class GitHubReleaseTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "v1.2.3")
         self.assertEqual(self.trace.read_text().splitlines(), ["gh api repos/Graphify-Labs/graphify/releases/latest"])
 
+    def test_tag_can_have_a_component_path(self):
+        self.response("gh", {"tag_name": "kotlin-lsp/v271.6135.0"})
+        result = self.lookup("Kotlin/kotlin-lsp")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "kotlin-lsp/v271.6135.0")
+
     def test_anonymous_fallback_selects_component_prerelease(self):
         self.response("curl", [
             {"tag_name": "other-v2.0.0"},
@@ -110,7 +116,7 @@ echo '[{"tag_name":"cua-driver-rs-v0.38.0","prerelease":true}]'
         self.assertNotIn("python3", self.trace.read_text())
 
     def test_invalid_release_metadata_has_concise_error(self):
-        for data in (None, {}, [], {"tag_name": "../../invalid"}, "not a release"):
+        for data in (None, {}, [], {"tag_name": "../../invalid"}, {"tag_name": "a/../invalid"}, "not a release"):
             with self.subTest(data=data):
                 self.response("gh", data)
                 result = self.lookup()
