@@ -52,7 +52,7 @@ class SecretScanTests(unittest.TestCase):
 
     def test_quota_out_scans_with_gitleaks(self):
         self.assertIn("Scanning with gitleaks", self.commit("clean\n"))
-        self.git("push", "-q", "origin", "main")
+        self.assertNotIn("hint:", self.git("push", "-q", "origin", "main"))
         self.assertNotIn(FAKE_SECRET, self.commit(f"token = {FAKE_SECRET}\n", ok=False))
         self.commit(f"token = {FAKE_SECRET}\n", "--no-verify")
         self.assertIn("github-pat", self.git("push", "-q", "origin", "main", ok=False))

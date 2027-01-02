@@ -36,7 +36,7 @@ else
   [ -z "$pushed" ] && exit 0
   # Git pushes the real history, so ignore `git replace` and grafts.
   commits=$({ printf '%s\n' "$pushed"; awk '$2 == "commit" { print "^" $1 }' <<<"$known"; } |
-    GIT_GRAFT_FILE=/dev/null git --no-replace-objects rev-list --stdin)
+    GIT_GRAFT_FILE=/dev/null git -c advice.graftFileDeprecated=false --no-replace-objects rev-list --stdin)
 fi || { echo "secret-scan: Cannot list the commits. Nothing was scanned." >&2; exit 1; }
 
 # gitleaks reads the output of `git log`, and git settings or attributes can hide changes from that output.
