@@ -41,6 +41,26 @@ class FleetPrerequisiteTests(unittest.TestCase):
         """)
         self.assertEqual(result.returncode, 27)
 
+    def test_bat_gets_its_usual_name_where_the_package_ships_batcat(self):
+        core = MODULE.parent / "core.sh"
+        result = self.run_shell(f'''
+            source "{core}"
+            command() {{
+                # Hide a bat that the test machine has itself.
+                if [ "$*" = "-v bat" ]; then [ -x "$HOME/.local/bin/bat" ]; return; fi
+                if [ "$*" = "-v batcat" ]; then echo "$HOME/batcat"; return; fi
+                builtin command "$@"
+            }}
+            install_if_missing() {{
+                echo "install $*"
+                printf '#!/bin/sh\\necho real-bat\\n' >"$HOME/batcat"
+                chmod +x "$HOME/batcat"
+            }}
+            install_bat && "$HOME/.local/bin/bat" && install_bat
+        ''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["install bat", "real-bat"])
+
     def test_starship_download_failure_does_not_run_partial_script(self):
         result = self.run_shell("""
             ID=rocky

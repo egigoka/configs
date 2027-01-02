@@ -65,6 +65,14 @@ install_if_missing() {
   done
 }
 
+install_bat() {
+  command -v bat >/dev/null 2>&1 && return 0
+  install_if_missing bat || return
+  # Debian and Ubuntu name the command batcat.
+  command -v bat >/dev/null 2>&1 || ! command -v batcat >/dev/null 2>&1 ||
+    install_link "$(command -v batcat)" "$HOME/.local/bin/bat"
+}
+
 install_starship() {
   command -v starship >/dev/null 2>&1 && return 0
   if [ "${ID:-}" != rocky ]; then

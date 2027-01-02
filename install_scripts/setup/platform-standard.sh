@@ -89,7 +89,7 @@ setup_standard_prerequisites() {
   command -v dircolors >/dev/null 2>&1 || install_if_missing coreutils || return
   command -v python3 >/dev/null 2>&1 || install_if_missing python3 || return
   command -v autojump >/dev/null 2>&1 || [ -d "$HOME/.autojump" ] || install_autojump || return
-  command -v bat >/dev/null 2>&1 || install_if_missing bat || return
+  install_bat || return
   command -v lsd >/dev/null 2>&1 || install_if_missing lsd || return
   command -v difft >/dev/null 2>&1 || [ -x "$HOME/.local/bin/difft" ] || install_if_missing difftastic || sh "$CONFIGS_DIR/install_scripts/install_difftastic.sh" || return
   if ! command -v gh >/dev/null 2>&1; then
