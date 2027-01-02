@@ -50,9 +50,10 @@ install_npm_lsps() {
   if ! [ -w "$(npm root -g 2>/dev/null || printf '/nonexistent')" ]; then
     npm config set prefix "$HOME/.local"
   fi
+  # TypeScript 7 has no tsserver.js, which typescript-language-server needs.
   install_latest_npm_packages \
     cclsp \
-    typescript \
+    typescript@6 \
     typescript-language-server \
     pyright \
     bash-language-server \
@@ -153,7 +154,30 @@ install_lua_lsp() {
   install_if_missing lua-language-server || printf 'Warning: lua-language-server not installed\n' >&2
 }
 
+write_kotlin_wrapper() {
+  # Gradle cannot sync an Android project without an SDK path, and git worktrees
+  # have no local.properties because it is ignored.
+  rm -f "$HOME/.local/bin/kotlin-lsp"
+  cat > "$HOME/.local/bin/kotlin-lsp" <<EOF
+#!/bin/sh
+if [ -z "\${ANDROID_HOME:-}\${ANDROID_SDK_ROOT:-}" ]; then
+  for sdk in "\$HOME/Library/Android/sdk" "\$HOME/Android/Sdk"; do
+    if [ -d "\$sdk" ]; then
+      export ANDROID_HOME="\$sdk"
+      break
+    fi
+  done
+fi
+exec "$1/bin/intellij-server" "\$@"
+EOF
+  chmod +x "$HOME/.local/bin/kotlin-lsp"
+}
+
 install_kotlin_lsp() {
+  # Older installs linked the server directly, without the SDK lookup.
+  if [ -L "$HOME/.local/bin/kotlin-lsp" ] && [ -x "$HOME/.local/share/kotlin-lsp/bin/intellij-server" ]; then
+    write_kotlin_wrapper "$HOME/.local/share/kotlin-lsp"
+  fi
   if have_bin kotlin-lsp || [ -x "$HOME/.local/bin/kotlin-lsp" ]; then
     return 0
   fi
@@ -175,7 +199,7 @@ install_kotlin_lsp() {
       [ -x "$tmp/out/kotlin-server-${ver}/bin/intellij-server" ]; then
       rm -rf "$dest"
       mv "$tmp/out/kotlin-server-${ver}" "$dest"
-      ln -sfn "$dest/bin/intellij-server" "$HOME/.local/bin/kotlin-lsp"
+      write_kotlin_wrapper "$dest"
       rm -rf "$tmp"
       return 0
     fi

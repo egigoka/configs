@@ -11,13 +11,13 @@ Legacy `gpt-6.2-sol` multi-round review over-nitpicks ("sniffs") and wastes roun
 
 ## Approved Model Roster
 
-Use only: `gpt-6.3-astra` (standard, never `-fast`), `gemini-4-neon`, `claude-opus-5-5`, latest `claude-fable`.
-Never use `gpt-6.2-sol`, `gpt-6.1-terra`, or DeepSeek.
+Use only: `gpt-6.3-astra` (standard, never `-fast`), `gemini-4-neon`, `claude-opus-5-5`.
+Never use `gpt-6.2-sol`, `gpt-6.1-terra`, or DeepSeek. Never use `claude-fable` as a reviewer: it uses too many credits.
 
-Pick any available opposite-family approved model at `high` (if one provider is unavailable, rate-limited, or stalled, automatically try another opposite-family model/provider; if no opposite-family model has available quota, skip cross-family review and run a fresh same-model review instead without pausing to ask):
-- Author = Astra -> Reviewer = any available of `gemini-4-neon` (`antigravity`), `claude-opus-5-5` (`claudeAgent`/`antigravity`), or latest `claude-fable` (`claudeAgent`)
+Pick any available opposite-family approved model at `high` (if one provider is unavailable, rate-limited, or stalled, automatically try another opposite-family model/provider; if every opposite-family provider returns a quota error, run a fresh same-family review without pausing to ask, and quote those errors in `agent-metrics log-review --quota-error`; skip `antigravity` in January 2027, it is not paid for):
+- Author = Astra -> Reviewer = any available of `gemini-4-neon` (`antigravity`) or `claude-opus-5-5` (`claudeAgent`/`antigravity`)
 - Author = Claude -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`) or `gemini-4-neon` (`antigravity`)
-- Author = Gemini -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`), `claude-opus-5-5` (`claudeAgent`/`antigravity`), or latest `claude-fable` (`claudeAgent`)
+- Author = Gemini -> Reviewer = any available of `gpt-6.3-astra` (`codex`/`opencode`) or `claude-opus-5-5` (`claudeAgent`/`antigravity`)
 
 ## Budget
 
@@ -34,7 +34,7 @@ Run targeted covering checks first; never send broken code to review.
 
 Call `orchestrator_capabilities` once per thread if not already called. Launch both read-only delegates in parallel (`role: "review"`, `mode: "async"`):
 
-If a provider instance stalls in `starting` past its 90-second start timer, cancel it and treat that provider instance as stalled for the rest of the thread — route retries and later delegations directly to another available provider instance (for example, `claude-opus-5-5` via `antigravity` when `codex`/`opencode` stall and `claudeAgent` is unavailable).
+If a provider instance stalls in `starting` past its 90-second start timer, cancel it and treat that provider instance as stalled for 1 hour — route retries and delegations in that hour directly to another available provider instance (for example, `gpt-6.3-astra` via `opencode` when `codex` stalls).
 
 **Cold Read brief** (any available approved model, `low`):
 ```
@@ -46,7 +46,7 @@ Reply in <= 120 words:
 3. Whether any test assertions were changed or weakened.
 ```
 
-**Review brief** (opposite family at `high`, or fresh same-model review if no opposite-family quota is available):
+**Review brief** (opposite family at `high`, or fresh same-family review after quota errors from every opposite-family provider):
 ```
 Blockers-only evidence-bar review (READ ONLY). Do not edit, commit, push, or start subagents.
 Repo: <abs path> Base: <sha> Intent: <1-2 sentences> Checks: <results>

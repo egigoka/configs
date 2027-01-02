@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
 
 # Check the registry every run, but reinstall only changed or incomplete CLIs.
+# "name@6" follows the newest release of that line instead of latest.
 install_latest_npm_packages() {
-  local root package latest
+  local root request package spec latest
   local pending=()
   root=$(npm root -g 2>/dev/null) || root=
 
-  for package in "$@"; do
+  for request in "$@"; do
+    package=$request
+    spec=latest
+    # A leading @ is a scope, not a version.
+    case "$request" in
+      ?*@*) package=${request%@*}; spec=${request##*@} ;;
+    esac
     latest=
     if [ -n "$root" ] && [ -f "$root/$package/package.json" ]; then
-      latest=$(npm view "$package@latest" version 2>/dev/null) || latest=
+      latest=$(npm view "$package@$spec" version 2>/dev/null) || latest=
+      # A range prints one "name@1.2.3 '1.2.3'" line per match, newest last.
+      latest=${latest##* }
+      latest=${latest//\'/}
     fi
     if [ -n "$latest" ] && python3 - "$root/$package" "$latest" <<'PY'
 import json
@@ -39,7 +49,7 @@ PY
     then
       printf '%s %s is current, skipping installation\n' "$package" "$latest"
     else
-      pending+=("$package@latest")
+      pending+=("$package@$spec")
     fi
   done
 
