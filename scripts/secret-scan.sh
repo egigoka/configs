@@ -21,33 +21,45 @@ if ! command -v gitleaks >/dev/null 2>&1; then
 fi
 echo "secret-scan: GitGuardian has no API quota left. Scanning with gitleaks." >&2
 
-# gitleaks reads the output of git, so color codes would hide every commit from it.
-export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=color.diff GIT_CONFIG_VALUE_1=false
+# List the commits to scan.
+if [ "$hook" = pre-commit ]; then
+  # Put the staged files in a commit that no branch has.
+  parent=$(git rev-parse --quiet --verify HEAD)
+  commits=$(git write-tree) && commits=$(git commit-tree "$commits" ${parent:+-p "$parent"} -m staged)
+else
+  # Skip only commits that the remote has now. Local tracking refs can be out of date.
+  if ! known=$(git ls-remote --heads --tags "$2" | cut -f1 | git cat-file --batch-check='%(objectname) %(objecttype)'); then
+    echo "secret-scan: Cannot read the refs of the remote. Nothing was scanned." >&2
+    exit 1
+  fi
+  pushed=$(awk '$2 ~ /[^0]/ { print $2 }' <<<"$refs") # A deleted ref has only zeros.
+  [ -z "$pushed" ] && exit 0
+  commits=$({ printf '%s\n' "$pushed"; awk '$2 == "commit" { print "^" $1 }' <<<"$known"; } | git rev-list --stdin)
+fi || { echo "secret-scan: Cannot list the commits. Nothing was scanned." >&2; exit 1; }
 
-scan() {
-  local report status
-  report=$(gitleaks git --no-banner --redact --verbose "$@" . 2>&1 </dev/null)
-  status=$?
+# gitleaks reads the output of `git log`, and git settings or attributes can hide changes from that output.
+# Thus gitleaks gets an empty repository that has no settings and reads the objects of this one.
+clean=$(mktemp -d) || exit 1
+trap 'rm -rf "$clean"' EXIT
+objects=$(cd "$(git rev-parse --git-path objects)" && pwd) || exit 1
+shallow=$(git rev-parse --git-path shallow)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+# shellcheck disable=SC2046 # One variable name per word
+unset $(git rev-parse --local-env-vars)
+git init -q --bare -b main "$clean" && git -C "$clean" config core.attributesFile /dev/null || exit 1
+[ ! -f "$shallow" ] || cp "$shallow" "$clean/shallow" || exit 1
+[ ! -f .gitleaks.toml ] || export GITLEAKS_CONFIG="${GITLEAKS_CONFIG:-$PWD/.gitleaks.toml}"
+
+result=0
+# Linux permits 128 KiB for one argument, which is about 3000 commits.
+batches=$(xargs -n 1000 <<<"$commits") || exit 1
+while read -r batch; do
+  [ -z "$batch" ] && continue
+  # -m shows the changes in merge commits too.
+  report=$(GIT_DIR=$clean GIT_OBJECT_DIRECTORY=$objects gitleaks git --no-banner --redact --verbose \
+    --log-opts="-m --no-walk=unsorted $batch" "$clean" 2>&1 </dev/null) || result=1
   printf '%s\n' "$report" >&2
   # When git fails, gitleaks logs an error but still exits 0 with "no leaks found".
-  [ "$status" -eq 0 ] && [[ "$report" != *ERR* ]]
-}
-
-if [ "$hook" = pre-commit ]; then
-  scan --pre-commit --staged
-  exit
-fi
-
-# Skip only commits that the remote has now. Local tracking refs can be out of date.
-if ! known=$(git ls-remote --heads --tags "$2" | cut -f1 | git cat-file --batch-check='%(objectname) %(objecttype)'); then
-  echo "secret-scan: Cannot read the refs of the remote. Nothing was scanned." >&2
-  exit 1
-fi
-known=$(awk '$2 == "commit" { printf " %s", $1 }' <<<"$known")
-result=0
-while read -r _ local_sha _; do
-  [[ "$local_sha" =~ ^0*$ ]] && continue # Deleted ref
-  # -m shows the changes in merge commits too.
-  scan --log-opts="-m $local_sha${known:+ --not$known}" || result=1
-done <<<"$refs"
+  [[ "$report" == *ERR* ]] && result=1
+done <<<"$batches"
 exit "$result"
