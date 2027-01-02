@@ -18,7 +18,12 @@ from pathlib import Path
 
 # T3 provider instances that serve each model family. Antigravity is left out: it is not paid for.
 FAMILY_PROVIDERS = {"gpt": ("codex", "opencode"), "claude": ("claudeAgent",)}
-QUOTA_ERROR_RE = re.compile(r"limit|quota|credit", re.IGNORECASE)
+# Messages T3 showed when a provider had no quota or no paid plan. Add a new wording here when a provider changes it.
+QUOTA_ERROR_RE = re.compile(
+    r"hit your usage limit|usage limit reached|accounts are cooling down"
+    r"|Claude API rate limit reached|can.t use your Claude subscription",
+    re.IGNORECASE,
+)
 FIXUP_SUBJECT_RE = re.compile(r"\b(fix|fixup|revert|hotfix|regression|oops)\b", re.IGNORECASE)
 TEST_FILE_RE = re.compile(r"(test|spec)", re.IGNORECASE)
 ASSERT_LINE_RE = re.compile(

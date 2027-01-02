@@ -141,17 +141,20 @@ class AgentHookAndMetricsTests(unittest.TestCase):
         repo = self.dir / "quota"
         self.init_repo(repo)
         log = ("log-review", "--repo", str(repo), "--cold-read", "match", "--raised", "0", "--author", "claude-opus-5-6")
-        codex = ("--quota-error", "codex=You've hit your usage limit. Try again at 3:43 PM.")
-        for proof in ((), codex, (*codex, "--quota-error", "opencode="), (*codex, "--quota-error", "opencode=stalled")):
+        codex = ("--quota-error", "codex=You\u2019ve hit your usage limit. Try again at 3:43 PM.")
+        not_quota = ("", "stalled", "Context window limit exceeded", "Failed to fetch quota: connection timed out")
+        for proof in ((), codex, *((*codex, "--quota-error", f"opencode={text}") for text in not_quota)):
             with self.subTest(proof=proof):
                 self.metrics(*log, "--reviewer", "claude-opus-5-5", *proof, expected=2)
-        self.metrics(*log, "--reviewer", "claude-opus-5-5", *codex, "--quota-error", "opencode=Usage limit reached")
+        for text in ("All enabled OpenAI accounts are cooling down. Try again in 2h 5m.", "Free usage limit reached."):
+            self.metrics(*log, "--reviewer", "claude-opus-5-5", *codex, "--quota-error", f"opencode={text}")
         self.metrics(*log, "--reviewer", "openai/gpt-6.3-astra")
-        self.metrics("log-review", "--repo", str(repo), "--cold-read", "match", "--raised", "0", "--author", "gpt-6.3-astra",
-                     "--reviewer", "openai/gpt-6.3-astra", "--quota-error", "claudeAgent=5-hour limit reached")
+        for text in ("Claude API rate limit reached. Try again later.", "Claude Code can't use your Claude subscription"):
+            self.metrics("log-review", "--repo", str(repo), "--cold-read", "match", "--raised", "0", "--author", "gpt-6.3-astra",
+                         "--reviewer", "openai/gpt-6.3-astra", "--quota-error", f"claudeAgent={text}")
         reviews = json.loads(self.metrics("report", "--repo-name", repo.name, "--json"))["reviews"]
         self.assertEqual({m: (s["runs"], s["same_family"]) for m, s in reviews.items()},
-                         {"claude-opus-5-5": (1, 1), "openai/gpt-6.3-astra": (2, 1)})
+                         {"claude-opus-5-5": (2, 2), "openai/gpt-6.3-astra": (3, 2)})
 
     def test_report_reads_remote_default_branch_not_stale_checkout(self):
         remote, local = self.dir / "remote", self.dir / "local"
